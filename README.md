@@ -1,7 +1,7 @@
-# DOFBOT L1 - Jetson Nano 작업 모음 (dofbot-l1 브랜치)
+# jetsondof - DOFBOT + Jetson Nano 작업 모음
 
 임베디드 멀티모달 AI 텀프로젝트. Jetson Nano(4 GB, JetPack 4.6, TensorRT 8.2) + DOFBOT 5축 로봇팔 + 손목 USB 카메라.
-이 브랜치는 Jetson 의 `~/project/sync_github.sh` 가 두 작업 폴더에서 **코드 · 설정 · 현재 모델만** 모아 올린 것이다.
+이 저장소는 Jetson 의 `~/project/sync_github.sh` 가 두 작업 폴더에서 **코드 · 설정 · 현재 모델만** 모아 올린 것이다.
 사진 · 데이터셋 · CVAT ZIP · TensorRT 엔진(`.engine`, 보드마다 다시 빌드) · 로그 · 백업은 올리지 않는다.
 
 ## 폴더
@@ -28,4 +28,4 @@ Jetson: cd ~/project/vlm && python3 run_command.py "건전지를 들어서 멈�
 
 ## 다시 만들기 (Jetson)
 - TensorRT 엔진: `cd USB-Camera/custom/models && bash build_engine.sh yolo11n_set_v7b.onnx`
-- 이 브랜치 갱신: `bash ~/project/sync_github.sh -m "설명"`
+- 이 저장소 갱신: `bash ~/project/sync_github.sh -m "설명"`
