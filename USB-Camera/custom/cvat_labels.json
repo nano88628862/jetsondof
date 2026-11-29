@@ -1,0 +1,9 @@
+[
+  {"name": "aa_battery",     "color": "#e6194b", "attributes": []},
+  {"name": "box",            "color": "#f58231", "attributes": []},
+  {"name": "eraser",         "color": "#ffe119", "attributes": []},
+  {"name": "vita500_capped", "color": "#3cb44b", "attributes": []},
+  {"name": "ping_pong_ball", "color": "#42d4f4", "attributes": []},
+  {"name": "mini_paper_cup", "color": "#4363d8", "attributes": []},
+  {"name": "defective",      "color": "#911eb4", "attributes": []}
+]

@@ -1,0 +1,26 @@
+# Ultralytics YOLO 데이터셋 설정 (L1 작업대 물체 검출)
+# ※ 아래 path/train/val/test 는 모두 "예시 경로"입니다.
+#    2026-11-17 기준 Jetson 로컬에는 실제 데이터셋 폴더가 아직 없습니다.
+#    Colab에서 데이터를 아래 구조로 올린 뒤 path 만 실제 위치로 바꾸세요.
+#
+#   /content/datasets/l1_objects/      <- path (예시)
+#   ├── images/train  images/val  images/test   (8:1:1)
+#   └── labels/train  labels/val  labels/test   (이미지와 같은 파일명의 .txt)
+#
+# 배경 사진(대상 물체 없음)은 라벨 .txt를 비워 두거나 만들지 않으면 됩니다.
+# background 클래스는 추가하지 않습니다.
+
+path: /content/datasets/l1_objects   # 예시 경로 (Colab)
+train: images/train                  # 예시 경로 (path 기준 상대경로)
+val: images/val                      # 예시 경로
+test: images/test                    # 예시 경로
+
+nc: 7
+names:
+  0: aa_battery        # AA 건전지
+  1: box               # 정상 원목 큐브
+  2: eraser            # 지우개
+  3: vita500_capped    # 뚜껑 있고 라벨 온전한 비타500 빈 병
+  4: ping_pong_ball    # 정상 탁구공
+  5: mini_paper_cup    # 정상 미니 종이컵
+  6: defective         # 불량품(뚜껑 없음/라벨 손상 비타500, 찌그러진 탁구공·컵, 얼룩 큐브)

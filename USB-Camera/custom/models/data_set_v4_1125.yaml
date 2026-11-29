@@ -1,0 +1,12 @@
+# yolo11n_set_v4.onnx / yolo11n_set_v4_fp16.engine 용 클래스 목록 (Roboflow set v4, 7클래스)
+# 순서는 모델 메타데이터 그대로입니다. 순서를 바꾸면 클래스 이름이 뒤바뀌어 표시됩니다.
+
+nc: 7
+names:
+  0: Vita 500
+  1: battery
+  2: cube
+  3: defective item
+  4: eraser
+  5: paper cup
+  6: table tennis ball

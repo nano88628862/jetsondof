@@ -1,0 +1,21 @@
+== TensorRT 버전
+ii  libnvinfer8                                   8.2.1-1+cuda10.2                           arm64        TensorRT runtime libraries
+== 전원 모드 MAXN 설정 (sudo 비밀번호가 필요할 수 있음)
+sudo: no tty present and no askpass program specified
+sudo: no tty present and no askpass program specified
+== 엔진 빌드 시작: yolo11n_set_v4_1125.onnx -> yolo11n_set_v4_1125_fp16.engine  (Nano에서 약 5~15분 소요)
+[11/26/2026-13:15:47] [I] Throughput: 18.8277 qps
+[11/26/2026-13:15:47] [I] Latency: min = 52.7864 ms, max = 53.3149 ms, mean = 53.1003 ms, median = 53.1102 ms, percentile(99%) = 53.3149 ms
+[11/26/2026-13:15:47] [I] End-to-End Host Latency: min = 52.7991 ms, max = 53.3276 ms, mean = 53.1127 ms, median = 53.1227 ms, percentile(99%) = 53.3276 ms
+[11/26/2026-13:15:47] [I] Enqueue Time: min = 10.0149 ms, max = 10.9478 ms, mean = 10.4929 ms, median = 10.5117 ms, percentile(99%) = 10.9478 ms
+[11/26/2026-13:15:47] [I] H2D Latency: min = 0.475586 ms, max = 0.481934 ms, mean = 0.478433 ms, median = 0.47818 ms, percentile(99%) = 0.481934 ms
+[11/26/2026-13:15:47] [I] GPU Compute Time: min = 52.2642 ms, max = 52.793 ms, mean = 52.5776 ms, median = 52.5863 ms, percentile(99%) = 52.793 ms
+[11/26/2026-13:15:47] [I] D2H Latency: min = 0.0432129 ms, max = 0.0454102 ms, mean = 0.0442957 ms, median = 0.0441895 ms, percentile(99%) = 0.0454102 ms
+[11/26/2026-13:15:47] [V] Throughput: the observed throughput computed by dividing the number of queries by the Total Host Walltime. If this is significantly lower than the reciprocal of GPU Compute Time, the GPU may be under-utilized because of host-side overheads or data transfers.
+[11/26/2026-13:15:47] [V] H2D Latency: the latency for host-to-device data transfers for input tensors of a single query.
+[11/26/2026-13:15:47] [V] D2H Latency: the latency for device-to-host data transfers for output tensors of a single query.
+[11/26/2026-13:15:47] [V] Latency: the summation of H2D Latency, GPU Compute Time, and D2H Latency. This is the latency to infer a single query.
+[11/26/2026-13:15:47] [V] End-to-End Host Latency: the duration from when the H2D of a query is called to when the D2H of the same query is completed, which includes the latency to wait for the completion of the previous query. This is the latency of a query if multiple queries are enqueued consecutively.
+&&&& PASSED TensorRT.trtexec [TensorRT v8201] # /usr/src/tensorrt/bin/trtexec --onnx=yolo11n_set_v4_1125.onnx --saveEngine=yolo11n_set_v4_1125_fp16.engine --fp16 --workspace=1024 --verbose=false
+== 완료: yolo11n_set_v4_1125_fp16.engine (9.0M)
+   테스트: python3 infer_trt.py --engine yolo11n_set_v4_1125_fp16.engine --source test.jpg

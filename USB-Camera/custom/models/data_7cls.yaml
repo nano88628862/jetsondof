@@ -1,0 +1,11 @@
+train: images/train
+val: images/val
+test: images/test
+names:
+  0: aa_battery
+  1: box
+  2: eraser
+  3: vita500_capped
+  4: ping_pong_ball
+  5: mini_paper_cup
+  6: defective

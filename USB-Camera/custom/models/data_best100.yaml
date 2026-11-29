@@ -1,0 +1,13 @@
+# best_100.onnx / best_100_fp16.engine 용 클래스 목록 (Colab 100 에포크 학습, 7클래스)
+# 순서는 모델 메타데이터 그대로입니다. 순서를 바꾸면 클래스 이름이 뒤바뀌어 표시됩니다.
+# 실행: python3 detect_web.py --engine models/best_100_fp16.engine --yaml models/data_best100.yaml
+
+nc: 7
+names:
+  0: aa_battery
+  1: box
+  2: eraser
+  3: mini_paper_cup
+  4: ping_pong_ball
+  5: vita500
+  6: defective

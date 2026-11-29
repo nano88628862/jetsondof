@@ -1,0 +1,11 @@
+# yolo11n_set_v7.onnx / yolo11n_set_v7_fp16.engine 용 클래스 목록 (Roboflow set v7, 7클래스). 순서 바꾸지 말 것
+
+nc: 7
+names:
+  0: Vita 500
+  1: battery
+  2: cube
+  3: defective item
+  4: eraser
+  5: paper cup
+  6: table tennis ball
