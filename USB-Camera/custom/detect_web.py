@@ -6,7 +6,7 @@
 노트북:       브라우저에서 http://<젯슨IP>:8081   (실행 시 접속 주소가 출력됨, SSH 터널 불필요)
 젯슨에서만:   python3 detect_web.py --host 127.0.0.1   (외부 접속 차단, 예전 방식)
 
-기본 모델: models/yolo11n_set_v7b_fp16.engine + models/data_set_v7b.yaml  (Roboflow set v7 재학습, 2026-11-26)
+기본 모델: models/yolo11n_set_v9_fp16.engine + models/data_set_v9.yaml  (Roboflow set v7 재학습, 2026-11-26)
 직전 모델: python3 detect_web.py --engine models/yolo11n_set_v4_1126_fp16.engine --yaml models/data_set_v4_1126.yaml
 이전 모델: python3 detect_web.py --engine models/yolo11n_set_v4_fp16.engine --yaml models/data_set_v4.yaml
           (YOLO11n, Roboflow set v4 7클래스: Vita 500, battery, cube, defective item, eraser, paper cup, table tennis ball)
@@ -39,9 +39,9 @@ from trt_yolo import TrtYolo, draw, class_colors, DEFAULT_ENGINE, DEFAULT_YAML  
 import v4l2_ctl  # noqa: E402  (카메라 프레임 속도 유지 설정)
 
 # 이 웹 미리보기의 기본 모델 (trt_yolo.py 의 DEFAULT_ENGINE/DEFAULT_YAML 은 다른 스크립트용으로 그대로 둠)
-MODEL_ENGINE = os.path.join(HERE, "models", "yolo11n_set_v7b_fp16.engine")   # set v7 재학습 모델 (2026-11-26)
-MODEL_YAML = os.path.join(HERE, "models", "data_set_v7b.yaml")
-MODEL_BENCH = "trtexec 19.4 qps, GPU 51.0 ms"     # 2026-11-26 이 Nano 에서 yolo11n_set_v7 엔진 빌드 시 측정
+MODEL_ENGINE = os.path.join(HERE, "models", "yolo11n_set_v9_fp16.engine")   # set v7 재학습 모델 (2026-11-26)
+MODEL_YAML = os.path.join(HERE, "models", "data_set_v9.yaml")
+MODEL_BENCH = "trtexec 19.1 qps, GPU 51.8 ms"     # 2026-11-26 이 Nano 에서 yolo11n_set_v7 엔진 빌드 시 측정
 
 # 클래스 색이 cvat_labels.json 에 없을 때 쓸 구분 색 (BGR)
 PALETTE = [(0, 200, 255), (255, 128, 0), (0, 200, 0), (0, 0, 255),

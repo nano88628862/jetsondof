@@ -5,7 +5,7 @@
     ssd  : jetson-inference detectNet  SSD-MobileNet-v2 (COCO 91 클래스, 기본)
            --model-dir 를 주면 11 주차에 만든 ssd-mobilenet.onnx + labels.txt 사용
     yolo : /home/nano8/project/USB-Camera/custom 의 TrtYolo  <- auto 에서 1 순위
-           기본 models/yolo11n_set_v7b_fp16.engine + models/data_set_v7b.yaml (detect_web.py 와 같은 7클래스, set v7 재학습)
+           기본 models/yolo11n_set_v9_fp16.engine + models/data_set_v9.yaml (detect_web.py 와 같은 7클래스, set v7 재학습)
            엔진과 yaml 은 반드시 짝을 맞출 것 (models/data.yaml 은 COCO 80클래스용)
     onnx : jetson 모듈 없이 OpenCV DNN 으로 YOLOv5n / YOLOv8n ONNX
     auto : 위 순서대로 시도해서 되는 것 사용 (기본). jetson 모듈이 없어도 동작
@@ -136,8 +136,8 @@ class SsdDetector(object):
 YOLO_DIR = "/home/nano8/project/USB-Camera/custom"
 if not os.path.isdir(YOLO_DIR):
     YOLO_DIR = os.path.expanduser("~/project/USB-Camera/custom")
-YOLO_ENGINE = "models/yolo11n_set_v7b_fp16.engine"    # YOLO_DIR 기준 (절대 경로도 가능). set v7 재학습 (2026-11-26)
-YOLO_YAML = "models/data_set_v7b.yaml"                # 위 엔진과 짝인 클래스 목록
+YOLO_ENGINE = "models/yolo11n_set_v9_fp16.engine"    # YOLO_DIR 기준 (절대 경로도 가능). set v7 재학습 (2026-11-26)
+YOLO_YAML = "models/data_set_v9.yaml"                # 위 엔진과 짝인 클래스 목록
 # 예전 모델: YOLO_ENGINE = "models/yolo11n_set_v4_fp16.engine", YOLO_YAML = "models/data_set_v4.yaml"
 
 
