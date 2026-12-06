@@ -1,0 +1,34 @@
+{"t": 1.9, "event": "OBSERVE", "command": "탁구공을 오른쪽 박스에 넣어줘", "objects": ["0:pingpong(202,-55)", "1:battery(210,22)"]}
+{"t": 1.91, "event": "PLAN", "command": "탁구공을 오른쪽 박스에 넣어줘", "status": "ok", "steps": [[0, "right"]], "errors": [], "planner": "rule", "ms": 11}
+{"t": 2.15, "event": "PLACED", "command": "탁구공을 오른쪽 박스에 넣어줘", "name": "pingpong", "box": "right", "attempt": 1}
+{"t": 2.33, "event": "CHECK", "command": "탁구공을 오른쪽 박스에 넣어줘", "name": "pingpong", "result": "아직 작업대에 있음"}
+{"t": 2.33, "event": "DONE", "command": "탁구공을 오른쪽 박스에 넣어줘", "results": ["ok"], "time": "2.3 s"}
+{"t": 2.43, "event": "OBSERVE", "command": "지우개를 오른쪽 박스에 넣어", "objects": ["0:eraser(193,7)"]}
+{"t": 2.45, "event": "PLAN", "command": "지우개를 오른쪽 박스에 넣어", "status": "ok", "steps": [[0, "right"]], "errors": [], "planner": "rule", "ms": 12}
+{"t": 3.09, "event": "PLACED", "command": "지우개를 오른쪽 박스에 넣어", "name": "eraser", "box": "right", "attempt": 1}
+{"t": 3.5, "event": "CHECK", "command": "지우개를 오른쪽 박스에 넣어", "name": "eraser", "result": "아직 작업대에 있음"}
+{"t": 3.5, "event": "DONE", "command": "지우개를 오른쪽 박스에 넣어", "results": ["ok"], "time": "3.5 s"}
+{"t": 2.04, "event": "OBSERVE", "command": "지우개를 오른쪽 박스에 넣어", "objects": ["0:eraser(193,7)"]}
+{"t": 2.05, "event": "PLAN", "command": "지우개를 오른쪽 박스에 넣어", "status": "ok", "steps": [[0, "right"]], "errors": [], "planner": "rule", "ms": 12}
+{"t": 2.68, "event": "PLACED", "command": "지우개를 오른쪽 박스에 넣어", "name": "eraser", "box": "right", "attempt": 1}
+{"t": 3.08, "event": "CHECK", "command": "지우개를 오른쪽 박스에 넣어", "name": "eraser", "result": "아직 작업대에 있음"}
+{"t": 3.08, "event": "DONE", "command": "지우개를 오른쪽 박스에 넣어", "results": ["ok"], "time": "3.1 s"}
+{"t": 3.75, "event": "OBSERVE", "command": "지우개를 오른쪽 박스에 넣어", "objects": ["0:eraser(193,7)"]}
+{"t": 3.76, "event": "PLAN", "command": "지우개를 오른쪽 박스에 넣어", "status": "ok", "steps": [[0, "right"]], "errors": [], "planner": "rule", "ms": 12}
+{"t": 10.97, "event": "RETRY", "command": "지우개를 오른쪽 박스에 넣어", "name": "eraser", "attempt": 1}
+{"t": 12.52, "event": "LOST", "command": "지우개를 오른쪽 박스에 넣어", "name": "eraser"}
+{"t": 14.28, "event": "DONE", "command": "지우개를 오른쪽 박스에 넣어", "results": ["lost"], "time": "14.3 s"}
+{"t": 3.63, "event": "OBSERVE", "command": "지우개를 오른쪽 박스에 넣어", "objects": ["0:eraser(204,3)"]}
+{"t": 3.65, "event": "PLAN", "command": "지우개를 오른쪽 박스에 넣어", "status": "ok", "steps": [[0, "right"]], "errors": [], "planner": "rule", "ms": 12}
+{"t": 14.42, "event": "PLACED", "command": "지우개를 오른쪽 박스에 넣어", "name": "eraser", "box": "right", "attempt": 1}
+{"t": 17.5, "event": "DONE", "command": "지우개를 오른쪽 박스에 넣어", "results": ["ok"], "time": "17.5 s"}
+{"t": 5.08, "event": "OBSERVE", "command": "탁구공을 왼쪽 박스에 넣어", "objects": ["0:eraser(202,10)"]}
+{"t": 5.09, "event": "PLAN", "command": "탁구공을 왼쪽 박스에 넣어", "status": "clarify", "steps": [], "errors": [], "planner": "rule", "ms": 12}
+{"t": 5.09, "event": "DONE", "command": "탁구공을 왼쪽 박스에 넣어", "status": "clarify", "message": "탁구공 1개가 필요한데 0개만 보입니다. 어떻게 할까요?"}
+{"t": 4.51, "event": "OBSERVE", "command": "탁구공을 왼쪽 박스에 넣어", "objects": ["0:eraser(202,10)", "1:paper_cup(195,-52)"]}
+{"t": 4.53, "event": "PLAN", "command": "탁구공을 왼쪽 박스에 넣어", "status": "clarify", "steps": [], "errors": [], "planner": "rule", "ms": 13}
+{"t": 4.53, "event": "DONE", "command": "탁구공을 왼쪽 박스에 넣어", "status": "clarify", "message": "탁구공 1개가 필요한데 0개만 보입니다. 어떻게 할까요?"}
+{"t": 12.97, "event": "OBSERVE", "command": "탁구공을 왼쪽 박스에 넣어", "objects": ["0:pingpong(206,-70)", "1:eraser(202,9)", "2:wood_cube(202,76)"]}
+{"t": 12.99, "event": "PLAN", "command": "탁구공을 왼쪽 박스에 넣어", "status": "ok", "steps": [[0, "left"]], "errors": [], "planner": "rule", "ms": 12}
+{"t": 34.19, "event": "PLACED", "command": "탁구공을 왼쪽 박스에 넣어", "name": "pingpong", "box": "left", "attempt": 1}
+{"t": 46.11, "event": "DONE", "command": "탁구공을 왼쪽 박스에 넣어", "results": ["ok"], "time": "46.1 s"}

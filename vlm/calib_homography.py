@@ -46,9 +46,18 @@ def grab(argv):
         return img
     import dofbot_arm as arm
     arm.move_pose(arm.LOOK)
-    cap = cv2.VideoCapture(0)
-    if not cap.isOpened():
-        sys.exit("카메라를 열 수 없음 (/dev/video0). 다른 프로그램이 쓰고 있는지 확인: fuser -v /dev/video0")
+    cap = None
+    for idx in (0, 1):                       # 재부팅하면 카메라가 /dev/video1 로 잡히기도 한다
+        if not os.path.exists("/dev/video%d" % idx):
+            continue
+        cap = cv2.VideoCapture(idx)
+        if cap.isOpened():
+            print("카메라 /dev/video%d" % idx)
+            break
+        cap.release()
+        cap = None
+    if cap is None:
+        sys.exit("카메라를 열 수 없음 (/dev/video0, video1). 다른 프로그램이 쓰고 있는지 확인: fuser -v /dev/video*")
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
     img = None

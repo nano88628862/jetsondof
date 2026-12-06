@@ -35,6 +35,7 @@ import testset_web as TW                   # 장면 기록 항목 · 서보 '읽
 import observe_poses as OP                 # FIRST_LOOK / SECOND_LOOK(LOOK_WIDE) 판정 (원시 펄스 읽기만)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools"))
 import pose_move as PM                     # 자세 이동: 경로 검사 · 실제 이동 함수 재사용 (--allow-pose-move 일 때만 이동)
+import roi_filter as RF                    # P4 작업 영역 (run_command 와 같은 판정)
 
 MOVABLE = ("look", "look_left", "look_right")   # 웹에서 승인 후 이동할 수 있는 관측 자세
 MOVE_PLAN_TTL = 60                              # 보여 준 이동 계획의 유효 시간 (초)
@@ -220,6 +221,10 @@ small{color:var(--dim)}
 #mvbox{background:#1b1b1b;border:2px solid #c90;border-radius:10px;padding:16px;max-width:560px;width:92vw;font-size:14px}
 #mvtxt{white-space:pre-wrap;font-family:monospace;font-size:12px;background:#000;padding:8px;border-radius:6px;max-height:40vh;overflow:auto}
 #mvgo{background:#7a5a10;border-color:#c90;font-weight:bold;padding:8px 18px}
+#roidlg{display:none;position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:72;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:8px}
+#roican{max-width:96vw;max-height:72vh;cursor:crosshair;background:#000;border:1px solid #555}
+#roibar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px;max-width:96vw}
+.rk.on{outline:2px solid #fff;font-weight:bold}#roimsg{font-size:13px;white-space:pre-wrap;max-width:96vw}
 </style></head><body>
 <div id="hdr"><b>__TITLE__</b>
   <button class="tab on" data-t="raw">원본 촬영</button><button class="tab" data-t="legacy">5시점 자동 촬영 · 재학습 검수 · 갤러리</button>
@@ -231,12 +236,14 @@ small{color:var(--dim)}
   <button id="rmove" style="display:none"></button><span id="rmvst"></span>
   <span id="rres" class="badge">-</span><span id="rfps" class="badge">-</span>
   <button id="rtgtbtn">촬영 수량 <span id="rcnt">-</span></button>
+  <button id="roibtn">작업 영역 (ROI)</button><span id="rroi" class="badge">ROI -</span>
+  <button id="inspbtn" title="지금 화면의 ROI 후보를 노트북 VLM 으로 검사 (실시간 검출은 계속)">물체 검사 (VLM)</button>
  </div>
  <div id="rgrid">
   <div id="vbox"><img id="rv" alt="카메라"></div>
   <div id="rpanel">
    <div id="rlist">
-    <div id="rai"></div>
+    <div id="rai"></div><div id="rinsp" style="font-size:12px;margin:4px 0"></div>
     <div class="ogrp">정상 물체 (실제로 놓은 개수)</div><div id="robjs"></div>
     <div class="ogrp def" style="margin-top:8px">불량품 (개수 · 결함이 보이는 정도)</div><div id="rdefs"></div>
     <details style="margin-top:8px"><summary><small>선택 항목 (교체 묶음 · 잘림 · 메모 · 같은 장면도 저장)</small></summary>
@@ -258,6 +265,14 @@ small{color:var(--dim)}
  </div>
 </section>
 <div id="rtargets"></div><div id="toast"></div>
+<div id="roidlg">
+ <div id="roibar"><b>작업 영역 지정 (LOOK 원본 프레임)</b>
+  <button class="rk on" data-k="pick" style="color:#0d0">Pick ROI</button><button class="rk" data-k="left_box" style="color:#09f">Left ROI</button>
+  <button class="rk" data-k="right_box" style="color:#c0f">Right ROI</button>
+  <button id="roiundo">점 하나 취소</button><button id="roiclr">이 영역 비우기 (미설정)</button>
+  <button id="roisnap">화면 다시 찍기</button><button id="roisave" style="background:var(--acc);border-color:var(--acc)">저장</button><button id="roiclose">닫기</button></div>
+ <canvas id="roican"></canvas>
+ <div id="roimsg"></div></div>
 <div id="mvdlg"><div id="mvbox"><b id="mvttl">자세 이동 승인</b><div id="mvtxt"></div>
  <p><label><input type="checkbox" id="mvok"> 작업대 위 물체를 모두 치웠고, 팔 주변에 손 · 물건이 없습니다</label></p>
  <div style="display:flex;gap:10px"><button id="mvgo" disabled>이동 승인</button><button id="mvno">취소 (이동 안 함)</button></div></div></div>
@@ -419,6 +434,16 @@ async function rawInit(){const r=await api('/api/raw_state');if(r.error)return;c
  $('#rres').textContent='카메라 '+r.resolution;$('#rfps').textContent='화면 '+r.fps+' FPS';
  $('#rdry').textContent=r.dry?'--dry (모터 명령 없음)':(r.allow_move?'자세 이동 모드 (이동마다 승인)':'모터 사용 모드 (웹 자세 이동 없음)');
  $('#rdry').className='badge '+(r.dry?'ok':'bad');
+ const R=$('#rroi'),ro=r.roi;R.title=ro.text;
+ R.textContent=ro.state==='ok'?(ro.active?'ROI 적용 중':'ROI 설정됨 (LOOK 아님 - 미적용)'):(ro.state==='unset'?'ROI 미설정 (모든 검출이 후보)':'ROI 오류: '+ro.text);
+ R.className='badge '+(ro.state==='ok'&&ro.active?'ok':'bad');
+ const I=r.insp||{},ST={agreed:'#7f7',conflict:'#f88',unknown:'#fc6',not_checked:'#aaa'};$('#inspbtn').disabled=I.state==='running';
+ $('#rinsp').innerHTML=(I.text?'<b>VLM 검사</b> '+I.text:'')+(I.items||[]).map(it=>{const v=it.vlm||{},f=it.features||{};
+  return '<div style="border-top:1px solid #333;padding:2px 0">YOLO <b>'+it.yolo+'</b> '+it.conf+
+   ' | 규칙 '+(it.rule||'-')+(f.width!=null?' (폭 '+f.width.toFixed(0)+'mm, 갈색 '+Math.round(100*f.brown)+'%)':'')+' 가로/세로 '+f.aspect+
+   '<br>VLM '+(v.physical_class||'-')+' / '+(v.quality||'-')+' / '+(v.defect_kind||'-')+' '+(v.latency_s!=null?v.latency_s+'s':'')+(it.cached?' (재사용)':'')+
+   ' → <b style="color:'+(ST[it.status]||'#fff')+'">'+it.status+'</b>'+(it.conflict?' ('+it.conflict+')':'')+
+   ' · 파지 '+(it.grasp_profile||'미확정')+(v.reason?'<br><small>근거: '+v.reason+(v.error?' · '+v.error:'')+'</small>':'')+'</div>'}).join('');
  const c=r.counts_by_mode,cm=ms.filter(o=>o.registered||(c[o.key]&&c[o.key].images)),E={images:0,cat:{},objects:{}},C=k=>c[k]||E;
  $('#rcnt').textContent=cm.map(o=>o.name+' '+C(o.key).images).join(' · ');
  $('#rai').textContent='AI 예측 (참고, 기록에 안 들어감): '+(r.ai_pred.length?r.ai_pred.join(', '):'-');
@@ -430,6 +455,37 @@ async function rawInit(){const r=await api('/api/raw_state');if(r.error)return;c
   r.objects.concat(r.defects.map(d=>({cls:d[0],text:d[1]}))).map(o=>'<tr><td>'+o.text+'</td>'+cm.map(m=>'<td>'+(C(m.key).objects[o.cls]||0)+'</td>').join('')+'</tr>').join('')+
   '</table><small>LOOK 에는 모드 기록이 없는 예전 사진 '+c.legacy+'장 포함</small>'}
 $('#rtgtbtn').onclick=()=>{const t=$('#rtargets');t.style.display=t.style.display==='block'?'none':'block'};
+/* ---- P4 작업 영역 (ROI): 원본 프레임을 원본 해상도 canvas 에 그리고, 클릭 위치를 원본 픽셀로 환산 ---- */
+let ROIS={pick:[],left_box:[],right_box:[]},RK='pick',RIMG=null;
+const RCOL={pick:'#00dc00',left_box:'#00a0ff',right_box:'#c800ff'},RNM={pick:'Pick ROI',left_box:'Left ROI',right_box:'Right ROI'};
+function roiOpen(){return $('#roidlg').style.display==='flex'}
+function roiDraw(){const c=$('#roican'),g=c.getContext('2d');if(!RIMG)return;g.drawImage(RIMG,0,0);
+ for(const k in ROIS){const P=ROIS[k];if(!P.length)continue;g.strokeStyle=RCOL[k];g.fillStyle=RCOL[k];g.lineWidth=2;g.beginPath();
+  P.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));if(P.length>2)g.closePath();g.stroke();
+  P.forEach(p=>{g.beginPath();g.arc(p[0],p[1],k===RK?5:3,0,7);g.fill()});
+  g.font='15px sans-serif';g.fillText(RNM[k]+(P.length<3?' (점 '+P.length+'개, 3개 이상 필요)':''),P[0][0]+6,Math.max(16,P[0][1]-6))}
+ const ps=RAW&&RAW.pose_state;
+ $('#roimsg').textContent='원본 '+c.width+'x'+c.height+' · 지금 고른 영역: '+RNM[RK]+' — 화면을 눌러 꼭짓점을 둘레 순서대로 찍으세요.\n'+
+  Object.keys(ROIS).map(k=>RNM[k]+': '+(ROIS[k].length?ROIS[k].length+'점':'미설정')).join(' · ')+
+  '   (상자 안이 LOOK 에서 안 보이면 Left/Right 는 비워 둬도 됨)'+
+  (ps&&ps.match==='look'?'':'\n※ 실제 팔이 LOOK 이 아님 → 저장 거부됩니다 ('+(ps?ps.text:'자세 읽기 없음')+')')}
+function roiSnap(){const im=new Image();im.onload=()=>{RIMG=im;const c=$('#roican');c.width=im.naturalWidth;c.height=im.naturalHeight;roiDraw()};
+ im.onerror=()=>{$('#roimsg').textContent='현재 프레임을 받지 못함'};im.src='/api/roi_frame?t='+Date.now()}
+$('#inspbtn').onclick=async()=>{const r=await api('/api/inspect',{});if(r.error)toast('검사 안 함: '+r.error,false);else{toast('VLM 검사 시작',true);rawInit()}};
+$('#roibtn').onclick=()=>{ROIS={pick:[],left_box:[],right_box:[]};const r=RAW&&RAW.roi&&RAW.roi.rois;
+ if(r)for(const k in ROIS)if(r[k])ROIS[k]=r[k].map(p=>[p[0],p[1]]);$('#roidlg').style.display='flex';roiSnap()};
+document.querySelectorAll('.rk').forEach(b=>b.onclick=()=>{RK=b.dataset.k;document.querySelectorAll('.rk').forEach(x=>x.classList.toggle('on',x===b));roiDraw()});
+$('#roican').addEventListener('click',e=>{const c=$('#roican'),b=c.getBoundingClientRect();
+ const x=(e.clientX-b.left-c.clientLeft)*c.width/c.clientWidth,y=(e.clientY-b.top-c.clientTop)*c.height/c.clientHeight;   // 표시 크기 -> 원본 픽셀
+ ROIS[RK].push([Math.round(Math.min(c.width-1,Math.max(0,x))*10)/10,Math.round(Math.min(c.height-1,Math.max(0,y))*10)/10]);roiDraw()});
+$('#roiundo').onclick=()=>{ROIS[RK].pop();roiDraw()};
+$('#roiclr').onclick=()=>{ROIS[RK]=[];roiDraw()};
+$('#roisnap').onclick=roiSnap;
+$('#roiclose').onclick=()=>{$('#roidlg').style.display='none'};
+$('#roisave').onclick=async()=>{const c=$('#roican');if(!RIMG)return;const rois={};for(const k in ROIS)rois[k]=ROIS[k].length?ROIS[k]:null;
+ const r=await api('/api/roi_save',{size:[c.width,c.height],rois:rois});
+ if(r.error){$('#roimsg').textContent='저장 안 됨: '+r.error;toast('ROI 저장 실패',false)}
+ else{$('#roidlg').style.display='none';toast('ROI 저장됨',true);rawInit()}};
 function rawInfo(){const o={},d={};
  document.querySelectorAll('.ron').forEach(e=>{if(+e.value)o[e.dataset.c]=+e.value});
  document.querySelectorAll('.rdn').forEach(e=>{if(+e.value)d[e.dataset.d]={count:+e.value,instances:[...e.parentNode.querySelectorAll('.rvv')].map(s=>({visibility:s.value}))}});
@@ -452,6 +508,7 @@ async function rawSave(){if(SAVING)return;const i=rawInfo(),m=$('#rmsg');
 $('#rawsave').onclick=rawSave;
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&$('#mvdlg').style.display==='flex'){$('#mvno').click();return}
+ if(roiOpen()){if(e.key==='Escape')$('#roidlg').style.display='none';return}      // ROI 지정 중에는 Space 저장 안 함
  if(e.key==='Escape'){$('#zoom').style.display='none';$('#rtargets').style.display='none';if($('#ed')&&$('#ed').style.display==='block')$('#ecancel').click();return}
  if(e.code!=='Space'&&e.key!==' ')return;const t=e.target.tagName;
  if(t==='INPUT'||t==='SELECT'||t==='TEXTAREA'||t==='BUTTON'||$('#rawview').style.display==='none'||($('#ed')&&$('#ed').style.display==='block'))return;
@@ -499,6 +556,31 @@ class App(object):
         self.move_plan = None                     # 사용자에게 보여 준 이동 계획 (승인 토큰, 1 회용)
         self.move_done = threading.Event()
         self.move_result = None
+        self.cam_size = None                      # 실제 카메라 프레임 (가로, 세로)
+        self.roi = dict(state="unset", text="ROI 미설정", flt=None)   # P4 작업 영역 (roi_config.json)
+        self.insp = dict(state="idle", items=[], text="")            # P5 VLM 검사 (버튼, 별도 스레드)
+        self.insp_cache = None
+
+    def roi_reload(self):
+        """roi_config.json 읽기 + 해상도 · LOOK 확인. 손상 · 불일치면 state=error (표시만, 후보 판정 안 함)"""
+        try:
+            cfg = RF.load()
+            if cfg is None:
+                self.roi = dict(state="unset", text="ROI 미설정 - 모든 검출이 작업 후보 (기존 동작)", flt=None)
+            else:
+                RF.check_context(cfg, self.cam_size, OP.read_first_look())
+                f = RF.Filter(cfg)
+                self.roi = dict(state="ok", text=f.summary(), flt=f)
+        except RF.RoiError as e:
+            self.roi = dict(state="error", text="ROI 오류: %s" % e, flt=None)
+        print("[ROI] " + self.roi["text"])
+
+    def roi_active(self):
+        """화면 표시 · 후보 판정에 쓸 필터 (ROI 정상 + 실제 팔이 LOOK 일 때만)"""
+        ps = self.pose_state
+        if self.roi["flt"] is not None and ps and ps.get("match") == "look":
+            return self.roi["flt"]
+        return None
 
     def rcount(self):
         d = os.path.join(RETRAIN_OUT, "images")
@@ -568,11 +650,34 @@ class App(object):
                            move_lock=self.move_lock,
                            pose_state=ps, counts_by_mode=raw_counts_by_mode(), targets=RAW_TARGETS, dry=bool(self.a.dry),
                            resolution="%dx%d" % (img.shape[1], img.shape[0]) if img is not None else "-", fps=round(self.fps, 1),
-                           ai_pred=["%s %.2f" % (d.name, d.conf) for d in dets],
+                           ai_pred=roi_tags(self, dets),
+                           insp=self.insp,
+                           roi=dict(state=self.roi["state"], text=self.roi["text"], active=self.roi_active() is not None,
+                                    size=list(self.cam_size) if self.cam_size else None,
+                                    rois=({k: (None if P is None else P.tolist()) for k, P in self.roi["flt"].rois.items()}
+                                          if self.roi["flt"] is not None else None)),
                            objects=[dict(cls=k, text=t + (" (%s)" % CUBE_COLORS[self.a.cube_color] if k == "cube" and self.a.cube_color else ""),
                                          available=(k != "cube" or self.a.have_normal_cube))
                                                                for k, t in TW.NORMAL_OBJECTS],
                            defects=TW.DEFECTS, positions=TW.POSITIONS, counts=c, total=total, dir=os.path.abspath(RAW_OUT)))
+        if method == "POST" and p == "/api/inspect":             # P5: 지금 화면의 ROI 후보를 VLM 으로 검사 (별도 스레드)
+            with self.lock:
+                if self.insp["state"] == "running":
+                    return js(dict(error="검사 중"), 409)
+                img, dets = self.last
+                if img is None:
+                    return js(dict(error="카메라 프레임 없음"), 503)
+                self.insp = dict(state="running", items=[], text="검사 중...", t=time.time())
+            threading.Thread(target=inspect_job, args=(self, img.copy(), list(dets)), daemon=True).start()
+            return js(dict(ok=True))
+        if method == "GET" and p == "/api/roi_frame":            # ROI 지정용 현재 원본 프레임 (원본 해상도 그대로)
+            img, _ = self.last
+            if img is None:
+                return js(dict(error="카메라 프레임 없음"), 503)
+            return (200, "image/jpeg", TW.jpeg(img))
+        if method == "POST" and p == "/api/roi_save":
+            d = json.loads(body.decode("utf-8") or "{}")
+            return js(*self.roi_save(d))
         if method == "POST" and p in ("/api/pose_plan", "/api/pose_move", "/api/pose_cancel"):
             d = json.loads(body.decode("utf-8") or "{}")
             if p == "/api/pose_cancel":
@@ -709,6 +814,32 @@ class App(object):
             return js(dict(ok=True, files=n))
         return None
 
+    def roi_save(self, d):
+        """ROI 저장: 실제 팔이 LOOK 이고 (원시 펄스 판정, 6 초 이내) 화면 해상도가 지금 카메라와 같을 때만. 반환 (dict, code)"""
+        if self.moving:
+            return dict(error="팔 이동 중"), 409
+        ps = self.pose_state
+        if not ps or ps.get("match") != "look" or time.time() - ps.get("t", 0) > 6.0:
+            return dict(error="실제 팔이 LOOK 이 아님 (또는 자세 읽기 없음): %s - ROI 는 LOOK 영상에서만 저장" %
+                              (ps["text"] if ps else "읽기 없음")), 409
+        try:
+            size = (int(d["size"][0]), int(d["size"][1]))
+        except (KeyError, TypeError, ValueError, IndexError):
+            return dict(error="size 없음"), 400
+        if self.cam_size is None or size != tuple(self.cam_size):
+            return dict(error="화면 해상도 %s 가 지금 카메라 %s 와 다름 - [ROI 화면 다시 찍기]" % (size, self.cam_size)), 409
+        rois = d.get("rois") or {}
+        if set(rois) - set(RF.KEYS):
+            return dict(error="알 수 없는 ROI: %s" % sorted(set(rois) - set(RF.KEYS))), 400
+        try:
+            RF.save({k: rois.get(k) for k in RF.KEYS}, size, OP.read_first_look(), servo_actual=ps.get("angles"),
+                    note=str(d.get("note") or "")[:200])
+        except RF.RoiError as e:
+            return dict(error=str(e)), 400
+        self.roi_reload()
+        print("[ROI 저장] %s -> %s" % (RF.ROI_FILE, self.roi["text"]))
+        return dict(ok=True, text=self.roi["text"], state=self.roi["state"]), 200
+
     def review_saved(self, d):
         """저장된 사진(자동 촬영 / 예전 재학습)을 기존 라벨로 미리 채워 편집기에 연다.
         저장은 retrain_data 에 '새 사본' (원본 폴더 · 원본 라벨은 그대로). 예전 retrain_data 사진이면 원본 meta 에
@@ -800,6 +931,17 @@ def live_frame(app, cap, det, mover):
     if getattr(app, "ui_mode", "legacy") == "raw" and not app.rcls:
         vis = Vi.draw(img, dets)
         cv2.putText(vis, "AI prediction (reference only)", (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (200, 200, 200), 1, cv2.LINE_AA)
+        if app.cam_size != (W, H):                    # 실제 프레임 해상도 기준으로 ROI 다시 확인
+            app.cam_size = (W, H)
+            app.roi_reload()
+        flt = app.roi_active()
+        if flt is not None:
+            RF.draw(vis, flt, dets)
+        else:
+            msg = {"unset": "ROI: not set (all detections are candidates)", "error": "ROI ERROR - see web panel"}.get(
+                app.roi["state"], "ROI hidden: arm not at LOOK")
+            cv2.putText(vis, msg, (8, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255) if app.roi["state"] == "error" else (0, 200, 255),
+                        1, cv2.LINE_AA)
         return vis, [("상태", "원본 촬영"), ("AI 예측", ", ".join("%s %.2f" % (d.name, d.conf) for d in dets) or "-")]
     if app.rcls:                                  # 재학습 모드: 저장될 라벨을 노란색으로 미리 보여 줌
         vis = img.copy()
@@ -1052,6 +1194,69 @@ def pose_poller(app, interval=2.0):
             app.pose_state = dict(match=None, text="자세 읽기 오류: %s" % e, t=time.time())
 
 
+INSPECT_MAX = 4          # 버튼 한 번에 검사할 최대 물체 수 (응답 시간 제한)
+
+
+def inspect_job(app, img, dets):
+    """P5 검사 (웹 버튼, 별도 스레드 - 실시간 검출은 계속). ROI 후보만 (ROI 미적용이면 모든 검출), 사용자가 직접 누른
+    검사이므로 정상 클래스도 검사. 규칙(OpenCV) 특징은 팔이 LOOK 이고 H.npy 가 있을 때만 (폭 mm 는 LOOK 기준)"""
+    import inspector as IN
+    items, t0 = [], time.time()
+    try:
+        import homography_move as HM
+        if not getattr(app, "_hm_rules", False):
+            HM.load_params(HM.PARAMS_FILE)                     # _defect_rules 반영 (읽기만)
+            app._hm_rules = True
+        flt = app.roi_active()
+        ps = app.pose_state or {}
+        look = ps.get("match") == "look"                       # 자세 읽기 실패 · LOOK 아님 -> 폭(mm) 기반 규칙 판정 생략
+        pose_txt = ps.get("text", "자세 읽기 없음")
+        cands = [d for d in dets if flt is None or flt.judge(d.box)["candidate"]]
+        skipped = len(dets) - len(cands)
+        app.insp_cache = app.insp_cache or IN.Cache()
+        for i, d in enumerate(sorted(cands, key=lambda d: -d.conf)[:INSPECT_MAX]):
+            info, label, sub = {}, d.name, None
+            if look and app.Hm is not None:
+                label = HM.label_of(d, img, app.Hm, info)
+                sub = info.get("sub")
+            elif IN.is_defect_class(d.name):
+                info["note"] = "LOOK 아님 또는 H.npy 없음 - 규칙 판정 안 함"
+            v = app.insp_cache.get(img, d.box, d.name, sub)
+            if v is None:
+                v = IN.inspect(img, d.box, tag="web %s" % d.name)
+                app.insp_cache.put(img, d.box, d.name, sub, v)
+            f = IN.fuse(d.name, sub, label, v)
+            x1, y1, x2, y2 = d.box
+            items.append(dict(id=i, yolo=d.name, conf=round(float(d.conf), 2), label=label, rule=sub,
+                              features=dict({k: round(float(val), 3) for k, val in info.items() if isinstance(val, float)},
+                                            aspect=round((x2 - x1) / max(1.0, y2 - y1), 2)),
+                              vlm=f.get("vlm"), status=f["inspection_status"], conflict=f.get("conflict"),
+                              grasp_profile=f["grasp_profile"], cached=bool(v.get("cached"))))
+            IN.log(dict(t=time.time(), src="capture_web", yolo_class=d.name, conf=round(float(d.conf), 3),
+                        box=[round(b, 1) for b in d.box], label=label, fused=f, vlm_raw=v.get("raw")))
+            app.insp = dict(state="running", items=list(items), text="검사 중... %d/%d" % (len(items), min(len(cands), INSPECT_MAX)))
+        app.insp = dict(state="done", items=items, t=time.time(),
+                        text="%d 개 검사, %.1f 초%s%s" % (len(items), time.time() - t0,
+                                                     " (ROI 밖/상자 안 %d 개 제외)" % skipped if skipped else "",
+                                                     "" if look else " - 규칙 판정 생략 (검사 시점 자세: %s)" % pose_txt))
+    except Exception as e:
+        app.insp = dict(state="done", items=items, text="검사 오류: %s: %s" % (type(e).__name__, e))
+    print("[P5 검사] " + app.insp["text"])
+
+
+def roi_tags(app, dets):
+    """화면 'AI 예측' 목록: 검출은 모두 보여 주고 ROI 판정 (후보 / 제외) 만 덧붙인다"""
+    flt = app.roi_active()
+    out = []
+    for d in dets:
+        t = "%s %.2f" % (d.name, d.conf)
+        if flt is not None:
+            j = flt.judge(d.box)
+            t += " [후보]" if j["candidate"] else (" [ROI 밖-제외]" if j["zone"] == "outside" else " [상자 안-제외]")
+        out.append(t)
+    return out
+
+
 def pose_log(msg):
     """터미널 + log/pose_move.log (덧붙이기, 지우지 않음)"""
     line = "%s [capture_web] %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg)
@@ -1254,6 +1459,8 @@ def main():
     print("검출기: %s (%d 클래스)" % (a.det, len(det.names)))
     cap = Vi.open_camera(a.cam, V.IMG_W, V.IMG_H)
     V.IMG_W, V.IMG_H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    app.cam_size = (V.IMG_W, V.IMG_H)
+    app.roi_reload()                                        # 실시간 첫 프레임에서 실제 해상도로 다시 확인
     mover = AC.Mover(a.dry or a.allow_pose_move, a.grip)   # 자세 이동 모드: 기존 Mover 는 명령 없음 (이동은 승인 절차로만)
     mover.cur = None
     mover.home()

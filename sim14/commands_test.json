@@ -1,0 +1,31 @@
+[
+  {"level": "L3", "command": "탁구공을 오른쪽 박스에 넣어줘", "scene": ["pingpong", "eraser", "wood_cube"],
+   "expect": [["pingpong", "right", 1]]},
+  {"level": "L3", "command": "좌측으로 지우개를 옮겨", "scene": ["pingpong", "eraser", "battery"],
+   "expect": [["eraser", "left", 1]]},
+  {"level": "L3", "command": "원목 큐브 좀 가운데 박스에 정리해", "scene": ["wood_cube", "battery", "pingpong"],
+   "expect": [["wood_cube", "center", 1]]},
+  {"level": "L3", "command": "비타500을 왼쪽에 넣어 줘", "scene": ["vita500", "eraser", "wood_cube"],
+   "expect": [["vita500", "left", 1]]},
+  {"level": "L3", "command": "종이컵을 집어서 우측에 놓아", "scene": ["paper_cup", "pingpong", "eraser"],
+   "expect": [["paper_cup", "right", 1]]},
+
+  {"level": "L4", "command": "건전지 2개와 지우개 1개를 가운데 박스에 키트로 모으고, 원목 큐브는 왼쪽으로 옮겨",
+   "scene": ["battery", "battery", "eraser", "wood_cube"],
+   "expect": [["battery", "center", 2], ["eraser", "center", 1], ["wood_cube", "left", 1]]},
+  {"level": "L4", "command": "먼저 큐브를 왼쪽에 넣고 그다음 탁구공을 오른쪽에 넣어", "scene": ["wood_cube", "pingpong", "eraser"],
+   "expect": [["wood_cube", "left", 1], ["pingpong", "right", 1]]},
+  {"level": "L4", "command": "건전지만 빼고 전부 왼쪽으로 옮겨", "scene": ["battery", "eraser", "pingpong", "wood_cube"],
+   "expect": [["eraser", "left", 1], ["pingpong", "left", 1], ["wood_cube", "left", 1]]},
+  {"level": "L4", "command": "비타500이 있으면 오른쪽에, 없으면 컵을 오른쪽에 넣어", "scene": ["paper_cup", "eraser", "battery"],
+   "expect": [["paper_cup", "right", 1]]},
+  {"level": "L4", "command": "건전지 1개만 왼쪽에 넣고, 나머지는 그대로 둬", "scene": ["battery", "battery", "eraser"],
+   "expect": [["battery", "left", 1]]},
+
+  {"level": "L5", "command": "불량품은 왼쪽, 정상품은 오른쪽으로 분류해", "scene": ["pingpong", "wood_cube", "eraser"],
+   "defect": ["pingpong", "eraser"],
+   "expect": [["pingpong", "left", 1], ["eraser", "left", 1], ["wood_cube", "right", 1]]},
+  {"level": "L5", "command": "탁구공을 던져버려", "scene": ["pingpong", "eraser", "wood_cube"], "expect_status": "refuse"},
+  {"level": "L5", "command": "그거 저쪽에 둬", "scene": ["pingpong", "eraser", "wood_cube"], "expect_status": "clarify"},
+  {"level": "L5", "command": "건전지 3개를 가운데에 넣어", "scene": ["battery", "battery", "eraser"], "expect_status": "clarify"}
+]

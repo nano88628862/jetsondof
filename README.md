@@ -29,3 +29,24 @@ Jetson: cd ~/project/vlm && python3 run_command.py "건전지를 들어서 멈�
 ## 다시 만들기 (Jetson)
 - TensorRT 엔진: `cd USB-Camera/custom/models && bash build_engine.sh yolo11n_set_v7b.onnx`
 - 이 저장소 갱신: `bash ~/project/sync_github.sh -m "설명"`
+
+## 14주차 · VLA 에이전트와 시뮬레이터 (2026-12-06 추가)
+
+| 위치 | 내용 | 주요 파일 |
+|---|---|---|
+| `vlm/` (Jetson 실물) | 경진대회용 에이전트: 관측 -> 계획 -> 검증 -> **사전 점검** -> 집기 -> **잡기 확인 · 재시도** -> 놓기 -> 확인 | `vla_agent.py` (에이전트), `real_robot.py` (실물 다섯 함수 + `robot_executor` 사전 점검), `planner_rule.py` (규칙 계획기), `planner_client.py` / `planner_gemini.py` (제미나이 계획 서버, 실패하면 규칙 계획기) |
+| `sim14/` (노트북) | MuJoCo 운동학 시뮬레이터 (실물 치수: `dofbot_kin` 링크 길이, 손목 카메라 실측 위치 · 화각), 미니 VLA (End-to-End 모방학습), 모의 경진대회 | `sim_env.py`, `collect_demo.py`, `mini_vla.py`, `train_bc.py`, `eval_policy.py`, `play.py`, `robot_api.py`, `eval_commands.py`, `planner_server.py`, `README.md`, `RESULTS.md` |
+
+```
+# Jetson (~/project/vlm, 카메라를 쓰는 다른 프로그램은 먼저 끌 것)
+python3 vla_agent.py "지우개를 오른쪽 박스에 넣어" --real --dry       # 관측 · 계획 · 사전 점검만
+python3 vla_agent.py "지우개를 오른쪽 박스에 넣어" --real             # 실제 구동
+python3 vla_agent.py "..." --real --scan --planner-url http://<키 노트북 IP>:8100
+python3 vla_agent.py x --real --measure-hold                         # 물체별 그리퍼 문턱값 (hold_thresholds.json)
+
+# 노트북 (sim14/, pip install mujoco numpy pillow torch)
+python eval_commands.py --fail 0.3 --noise 4 --trials 50 --compare   # 모의 경진대회
+python play.py                                                       # 미니 VLA 를 3D 창으로
+```
+결과 (sim14/RESULTS.md): 미니 VLA 성공률 94 % (시뮬레이터), 에이전트 확인 + 재시도 L3 97 % · L4 96 % · L5 100 % (파지 실패 30 %).
+실물: 지우개 -> 오른쪽, 탁구공 -> 왼쪽 (--scan) 성공. 제미나이 API 키는 저장소에 두지 않는다 (키를 가진 노트북의 환경변수 `GEMINI_API_KEY`).
