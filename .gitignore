@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+*.npz
+agent_log.jsonl
+*.log
+.env
