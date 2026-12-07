@@ -446,7 +446,9 @@ class Worker(threading.Thread):
         # 2. 관측 (run_command.observe_roi 그대로: HM.observe + ROI)
         set_stage(u"YOLO 관측")
         rows = RX.vote_observe(self.ctx, a)                    # LOOK 3 장 투표 (클래스 다수결 · 좌표 중앙값)
-        objects = RC.scene_of(rows or [])
+        if rows is None:                                       # 카메라 프레임 없음 -> 물체 없음 으로 계획하지 않는다
+            raise RuntimeError(u"카메라 프레임을 얻지 못함 (USB 끊김 등) -> 관측 실패. 카메라 연결 확인 후 서버 재시작")
+        objects = RC.scene_of(rows)
         if VB.wants_inspect(cmd) and rows:                    # L5: 상태 · 불량을 묻는 명령 -> VLM 검사기 (inspector)
             set_stage(u"VLM 검사 (정상 · 불량)")
             try:

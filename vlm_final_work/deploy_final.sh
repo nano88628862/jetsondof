@@ -11,7 +11,7 @@ V="${V:-$HOME/project/vlm}"
 FILES="multi_view robot_executor command_web vision run_command validator"
 NEW_ROOT="collision_guard.py class_vote.json box_config.json exec_config.json collision_config.json model_config.json"
 NEW_TOOLS="model_check.py legacy_equiv.py sim_scenes.py blindspot_search.py class_replay.py hold_analysis.py run_all_tests.sh"
-NEW_TESTS="_fixtures.py test_collision.py test_collision_exec.py test_class_vote.py test_integrated.py test_p0_repro.py test_l5_failures.py test_nl_commands.py _validator_orig.py test_ui_state.py test_path_mode.py"
+NEW_TESTS="_fixtures.py test_collision.py test_collision_exec.py test_class_vote.py test_integrated.py test_p0_repro.py test_l5_failures.py test_nl_commands.py _validator_orig.py test_ui_state.py test_path_mode.py test_pose_read.py test_camera_fail.py"
 cd "$V"
 
 echo "== 1. 사전 검사 ($V)"
@@ -66,7 +66,7 @@ for f in $FILES; do cp -p "$S/$f.py" "$V/$f.py"; done
 echo "== 5. 검사 (모터 · 카메라 없음)"
 python3 -m py_compile collision_guard.py multi_view.py robot_executor.py command_web.py vision.py run_command.py validator.py \
     real_robot.py vla_agent.py vla_bridge.py
-for t in test_p0_repro test_l5_failures test_class_vote test_integrated test_nl_commands test_ui_state test_path_mode; do
+for t in test_p0_repro test_l5_failures test_class_vote test_integrated test_nl_commands test_ui_state test_path_mode test_pose_read test_camera_fail; do
     python3 "tests/$t.py" > "/tmp/deploy_$t.log" 2>&1 || { echo "   $t 실패 (/tmp/deploy_$t.log)"; false; }
     echo "   $t 통과"
 done

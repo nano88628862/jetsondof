@@ -132,16 +132,60 @@ def hm_args(go, yes, conf):
     return a
 
 
+POSE_READ_TRIES = 3          # 일시적 None (실측: 서보마다 40 회 중 약 1 회) -> 최대 3 번 다시 읽음
+POSE_REREAD_GAP_S = 0.04    # 같은 서보 재읽기 간격: 10 ms 안이면 0, 30 ms 이상이면 정상 (2026-12-08 실측)
+POSE_EDGE_TOL_DEG = 5.0      # 드라이버 (dofbot_i2c) 는 0~180 (5 번 0~270) 밖을 None 으로 돌려준다. LOOK 의 서보 3 · 4 (명령 0 도) 는
+                             # 실제로 -1.5 / -0.5 도로 읽힌다 (2026-12-08 실측, 40/40 회 None) -> 경계 밖 5 도 안쪽만 실제 값으로 인정
+
+
+def _servo_angle_raw(dev, sid):
+    """dofbot_i2c 장치에서 같은 레지스터 · 같은 변환식으로 각도를 읽되 경계 밖 POSE_EDGE_TOL_DEG 안쪽 값도 돌려준다.
+    그보다 크게 벗어나면 (센서 이상) None. dofbot_i2c 가 아니면 None (기존과 같음)"""
+    bus, addr = getattr(dev, "bus", None), getattr(dev, "addr", None)
+    if bus is None or addr is None:
+        return None
+    import dofbot_i2c as DI
+    bus.write_byte_data(addr, DI.REG_READ + sid, 0)
+    time.sleep(0.003)
+    w = bus.read_word_data(addr, DI.REG_READ)
+    pos = ((w >> 8) & 0xFF) | ((w << 8) & 0xFF00)
+    if sid == 5:
+        deg, hi = 270.0 * (pos - 380) / (3700 - 380.0), 270.0
+    else:
+        deg, hi = 180.0 * (pos - 900) / (3100 - 900.0), 180.0
+        if sid in (2, 3, 4):
+            deg = 180.0 - deg
+    return deg if -POSE_EDGE_TOL_DEG <= deg <= hi + POSE_EDGE_TOL_DEG else None
+
+
+def read_servos(dev, tries=POSE_READ_TRIES):
+    """서보 1~5 현재 각도 (읽기만). 실패한 서보만 최대 tries 번 다시 읽는다. 끝까지 못 읽으면 None (성공으로 보지 않음)"""
+    now = [None] * 5
+    for _k in range(tries):
+        for i in range(5):
+            if now[i] is not None:
+                continue
+            v = dev.Arm_serial_servo_read(i + 1)
+            if v is None:
+                time.sleep(POSE_REREAD_GAP_S)              # 같은 서보를 곧바로 다시 읽으면 보드가 0 을 준다 (실측)
+                v = _servo_angle_raw(dev, i + 1)          # 경계 근처 값 (예: -1.5 도)
+            now[i] = None if v is None else float(v)
+        if all(v is not None for v in now):
+            return now
+        time.sleep(POSE_REREAD_GAP_S)
+    return None
+
+
 def pose_error(arm):
-    """현재 서보 1~5 와 LOOK 의 최대 차이 (도). 읽을 수 없으면 None"""
+    """현재 서보 1~5 와 LOOK 의 최대 차이 (도). 읽을 수 없으면 None (통신 예외 · 센서 이상 값 · 재시도 후에도 None)"""
     dev = getattr(arm, "_arm", None)
     if dev is None:
         return None
     try:
-        now = [dev.Arm_serial_servo_read(i) for i in range(1, 6)]
+        now = read_servos(dev)
     except Exception:
         return None
-    if any(v is None for v in now):
+    if now is None:
         return None
     return max(abs(float(n) - float(l)) for n, l in zip(now, arm.LOOK)), now
 

@@ -123,6 +123,8 @@ class RealRobot(object):
         self.home()
         ctx = dict(arm=self.arm, cap=self.cap, det=self.det, classes=self.classes, H=self.H, cam=self.cam, a=self.a)
         rows2 = RE.vote_observe(ctx, self.a_obs, shots=1 if self.a_obs.scan else None)   # 웹과 같은 3 장 투표 (scan 은 1 회)
+        if rows2 is None:
+            raise RuntimeError("카메라 프레임을 얻지 못함 -> 관측 실패 (물체 없음으로 보지 않음)")
         self.rows, out, dropped = {}, [], []
         self.all_rows = list(rows2)                     # 집기 후보에서 빠진 물체도 이동 높이 계산에는 넣는다
         for r in rows2:

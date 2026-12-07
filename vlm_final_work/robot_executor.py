@@ -256,12 +256,15 @@ REDETECT_SHOTS = 2      # 파지 직전 · 결과 확인 · LOOK 장면: 같은 
 
 def vote_observe(ctx, a_obs, shots=None):
     """LOOK 에서 연속 관측 (기본 REDETECT_SHOTS = 2 장, 회전 없음) -> multi_view.vote_groups 로 물체마다 하나.
-    반환 rows (d, 최종 라벨, 파라미터, x 중앙값, y 중앙값, info{votes, mean_conf, n_shots, spread, stable, intact, edge})"""
+    반환 rows (d, 최종 라벨, 파라미터, x 중앙값, y 중앙값, info{votes, mean_conf, n_shots, spread, stable, intact, edge}).
+    카메라 프레임을 한 장도 못 얻으면 None (센서 실패). 물체 없음 [] 과 구분한다 (빈 결과를 원래 자리 비었음 으로 오판하지 않게)"""
     import multi_view as MV
     n = shots or REDETECT_SHOTS
     all_shots = []
     for _ in range(n):
-        rows = RC.observe_roi(ctx["arm"], ctx["cap"], ctx["det"], ctx["classes"], ctx["H"], ctx["cam"], a_obs) or []
+        rows = RC.observe_roi(ctx["arm"], ctx["cap"], ctx["det"], ctx["classes"], ctx["H"], ctx["cam"], a_obs)
+        if rows is None:                                       # 프레임 없음 (카메라 끊김 등) -> 이 장은 투표에서 뺀다
+            continue
         shot = []
         for r in rows:
             e = int((r[5] or {}).get("edge", 0))
@@ -270,6 +273,8 @@ def vote_observe(ctx, a_obs, shots=None):
                              conf=float(r[0].conf), x=float(r[3]), y=float(r[4]), h=float(r[2]["h"]),
                              edge=e, edge_sides=sides, edge_severe=severe, row=r))
         all_shots.append(shot)
+    if not all_shots:
+        return None
     out = []
     for v in MV.vote_groups(all_shots):
         d, _lab, _p, _x, _y, info = v["row"]
