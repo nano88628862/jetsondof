@@ -1,0 +1,7 @@
+{
+ "_note": "충돌 판정 조정값 (실측 전 가정값). ARM_R 은 팔 · 그리퍼 축 여유 반경 (기존 view_planner.CLEARANCE 25), COORD_ERR_MM 은 좌표 오차 여유. tools/sim_scenes.py 로 설정별 비교 후 실측해서 정할 것. 물리 한계 (작업대 높이 · 베이스 기둥 · 서보 범위) 는 여기 없음",
+ "ARM_R": 25.0,
+ "COORD_ERR_MM": 8.0,
+ "HELD_GAP_MM": 10.0,
+ "SEG_STEP_DEG": 2.5
+}

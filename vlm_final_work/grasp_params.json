@@ -1,0 +1,33 @@
+{
+  "_defect_rules": {
+    "brown_frac": 0.2,
+    "brown_v_max": 150,
+    "ball_w_max": 55.0
+  },
+  "battery": {
+    "grasp_depth": 0.0,
+    "grip_close": 150.0
+  },
+  "defective item": {
+    "h": 14.0,
+    "grasp_z": null,
+    "grasp_depth": 60.0,
+    "grip_close": 150.0
+  },
+  "defective item:vita": {
+    "grasp_depth": 0.0,
+    "reach": 25.0
+  },
+  "eraser": {
+    "grasp_depth": 0.0,
+    "grip_close": 150.0
+  },
+  "paper cup": {
+    "h": 70.0,
+    "grip_close": 165.0
+  },
+  "Vita 500": {
+    "grasp_depth": 0.0,
+    "reach": 25.0
+  }
+}

@@ -23,6 +23,22 @@ def mentioned_classes(command):
     return {cls for cls, words in CLASS_WORDS.items() if any(w in c for w in words)}
 
 
+EXCLUDE_WORDS = (u"빼고", u"제외", u"말고")
+ALL_WORDS = (u"나머지", u"정상", u"전부", u"모두", u"모든", u"다 ", u"전체", u"남은")
+
+
+def excluded_classes(command):
+    """'건전지 빼고 전부', '비타500 말고 나머지' 처럼 제외어 바로 앞 구절에서 말한 종류 (L4 제외 명령)"""
+    import re
+    c = (command or u"").lower()
+    out = set()
+    for w in EXCLUDE_WORDS:
+        for m in re.finditer(re.escape(w), c):
+            seg = re.split(u",|그리고|고\s|하고", c[:m.start()])[-1]
+            out |= mentioned_classes(seg)
+    return out
+
+
 def validate(plan, objects, boxes, command=None):
     """문제가 없으면 [], 있으면 이유 목록.  command 를 주면 '명령이 말한 종류' 와 계획 물체의 종류도 비교"""
     if not isinstance(plan, dict):
@@ -35,7 +51,10 @@ def validate(plan, objects, boxes, command=None):
     errs, used = [], set()
     ids = {o["id"] for o in objects}
     names = {o["id"]: o.get("name", "") for o in objects}
-    wanted = mentioned_classes(command)
+    excluded = excluded_classes(command)
+    wanted = mentioned_classes(command) - excluded
+    if any(w in (command or u"") + u" " for w in ALL_WORDS):
+        wanted = set()                         # 전부 · 나머지 · 정상품 -> 종류 제한 없음 (제외 종류만 검사)
     steps = plan.get("steps") or []
     if not 0 < len(steps) <= MAX_STEPS:
         errs.append("단계 수 %d (1~%d 이어야 함)" % (len(steps), MAX_STEPS))
@@ -44,6 +63,8 @@ def validate(plan, objects, boxes, command=None):
         oid, box = st.get("object_id"), st.get("box")
         if oid not in ids:
             errs.append("%d단계: 장면에 없는 물체 id %r" % (i, oid))
+        elif names[oid].split(":")[0] in excluded:
+            errs.append("%d단계: 명령이 제외한 종류(%s)의 물체 id %r" % (i, names[oid], oid))
         elif wanted and names[oid].split(":")[0] not in wanted:
             errs.append("%d단계: 명령이 말한 종류(%s)가 아닌 물체 id %r (%s)"
                         % (i, ", ".join(sorted(wanted)), oid, names[oid]))

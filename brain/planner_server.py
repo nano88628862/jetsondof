@@ -8,6 +8,11 @@
     클라우드 Claude (유료, API 크레딧 필요):
         py -m pip install -r requirements.txt      # 한 번만
         $env:PLANNER_BACKEND="claude"; py planner_server.py   (ANTHROPIC_API_KEY 는 코드 · GitHub 에 넣지 않는다)
+    클라우드 Gemini (Google AI Studio API 키 필요):
+        py -m pip install -r requirements.txt      # 한 번만 (google-genai)
+        $env:GEMINI_API_KEY="..."; $env:PLANNER_BACKEND="gemini"; py planner_server.py
+        다른 모델: $env:GEMINI_MODEL="gemini-3.6-flash"   (키는 코드 · GitHub 에 넣지 않는다)
+        /inspect (물체 정상 · 불량 검사) 도 gemini 백엔드면 Gemini 를 쓴다 (Ollama 불필요)
 
 젯슨에서 접속 (방화벽 변경 없이): 노트북에서 역방향 터널을 연다
     ssh -N -R 8765:127.0.0.1:8765 nano8@<젯슨IP>
@@ -32,13 +37,16 @@ import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BACKEND = os.environ.get("PLANNER_BACKEND", "ollama")     # ollama (노트북 로컬, 무료) | claude (클라우드, 유료)
+BACKEND = os.environ.get("PLANNER_BACKEND", "ollama")     # ollama (노트북 로컬, 무료) | claude | gemini (클라우드)
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "gemma3:4b")
 OLLAMA_TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "180"))   # CPU 만 쓰면 느리다
 MODEL = os.environ.get("PLANNER_MODEL", "claude-opus-5-5")
 EFFORT = os.environ.get("PLANNER_EFFORT", "low")          # 계획은 짧고 빨라야 한다. 정확도가 부족하면 medium
 USE_FALLBACKS = os.environ.get("PLANNER_FALLBACKS", "1") != "0"
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+GEMINI_TIMEOUT = float(os.environ.get("GEMINI_TIMEOUT", "30"))       # 초. 넘으면 오류 -> 계획 없음
+GEMINI_THINKING = os.environ.get("GEMINI_THINKING", "low")           # thinking_level. 빈 값 = 모델 기본값
 PORT = int(os.environ.get("PLANNER_PORT", "8765"))
 LOG_DIR = os.path.join(HERE, "log")
 SYSTEM = open(os.path.join(HERE, "system_prompt.txt"), encoding="utf-8").read()
@@ -48,6 +56,14 @@ if BACKEND == "claude":
     client = anthropic.Anthropic(timeout=60.0, max_retries=2)   # 키는 환경 변수 / ant 프로필에서
 else:
     anthropic = None
+if BACKEND == "gemini":
+    from google import genai
+    from google.genai import errors as genai_errors, types as genai_types
+    if not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
+        sys.exit("GEMINI_API_KEY 환경 변수가 없습니다. https://aistudio.google.com/apikey 에서 발급 후 설정")
+    gclient = genai.Client(http_options=genai_types.HttpOptions(timeout=int(GEMINI_TIMEOUT * 1000)))
+else:
+    genai_errors = None
 _log_lock = threading.Lock()
 
 
@@ -57,14 +73,15 @@ class _Resp(object):
         self.model, self.stop_reason = model, stop_reason
 
 
-def ollama_plan(content_text, image_b64, schema):
-    """Ollama /api/chat: format 에 JSON 스키마를 주면 출력이 스키마로 묶인다 (temperature 0 = 같은 입력에 같은 답)"""
+def ollama_plan(content_text, image_b64, schema, system=None, num_predict=400):
+    """Ollama /api/chat: format 에 JSON 스키마를 주면 출력이 스키마로 묶인다 (temperature 0 = 같은 입력에 같은 답)
+    계획 (/plan) 과 물체 검사 (/inspect) 가 같은 연결을 쓰고 system 프롬프트 · 스키마만 다르다"""
     user = {"role": "user", "content": content_text}
     if image_b64:
         user["images"] = [image_b64]
     body = {"model": OLLAMA_MODEL, "stream": False, "format": schema, "keep_alive": "30m",
-            "messages": [{"role": "system", "content": SYSTEM}, user],
-            "options": {"temperature": 0, "num_predict": 400}}
+            "messages": [{"role": "system", "content": SYSTEM if system is None else system}, user],
+            "options": {"temperature": 0, "num_predict": num_predict}}
     req = urllib.request.Request(OLLAMA_URL + "/api/chat", data=json.dumps(body).encode("utf-8"),
                                  headers={"Content-Type": "application/json"})
     try:
@@ -78,6 +95,47 @@ def ollama_plan(content_text, image_b64, schema):
     stop = "max_tokens" if out.get("done_reason") == "length" else "end_turn"
     usage = {"input_tokens": out.get("prompt_eval_count"), "output_tokens": out.get("eval_count")}
     return out["message"]["content"], _Resp(out.get("model", OLLAMA_MODEL), stop), usage
+
+
+def gemini_plan(content_text, image_b64, schema, system=None, max_tokens=2048):
+    """Gemini generate_content: 이미지 + 텍스트 -> JSON 스키마로 묶인 출력. 정상 종료(STOP)가 아니면 오류로 올린다
+    (오류 / 잘림 / 안전 차단 -> 계획 없음 -> 젯슨은 아무것도 움직이지 않는다)"""
+    parts = []
+    if image_b64:
+        parts.append(genai_types.Part.from_bytes(data=base64.b64decode(image_b64), mime_type="image/jpeg"))
+    parts.append(genai_types.Part.from_text(text=content_text))
+    cfg = dict(system_instruction=SYSTEM if system is None else system, temperature=0,
+               max_output_tokens=max_tokens, response_mime_type="application/json", response_json_schema=schema)
+    if GEMINI_THINKING:
+        cfg["thinking_config"] = genai_types.ThinkingConfig(thinking_level=GEMINI_THINKING)
+    resp = gclient.models.generate_content(model=GEMINI_MODEL, contents=parts,
+                                           config=genai_types.GenerateContentConfig(**cfg))
+    if not resp.candidates:
+        fb = resp.prompt_feedback
+        raise RuntimeError("Gemini 응답 없음 (차단: %s)" % (fb.block_reason if fb else "알 수 없음"))
+    reason = resp.candidates[0].finish_reason
+    reason = getattr(reason, "name", str(reason))
+    if reason == "MAX_TOKENS":
+        raise RuntimeError("응답이 max_output_tokens 에서 잘림")
+    if reason != "STOP":
+        raise RuntimeError("Gemini 비정상 종료: %s" % reason)
+    um = resp.usage_metadata
+    usage = {"input_tokens": um.prompt_token_count if um else None,
+             "output_tokens": um.candidates_token_count if um else None,
+             "thinking_tokens": um.thoughts_token_count if um else None}
+    return resp.text or "", _Resp(resp.model_version or GEMINI_MODEL, "end_turn"), usage
+
+
+def gemini_error(e):
+    """Gemini API 오류 -> (HTTP 코드, 응답)"""
+    code = getattr(e, "code", None)
+    if code in (401, 403) or (code == 400 and "API key" in str(e)):
+        return 500, {"error": "Gemini API 키 인증 실패 (GEMINI_API_KEY 확인)"}
+    if code == 429:
+        return 503, {"error": "Gemini 요청 한도 초과. 잠시 후 다시"}
+    if code == 404:
+        return 500, {"error": "Gemini 모델 없음: %s (GEMINI_MODEL 확인)" % GEMINI_MODEL}
+    return 503, {"error": "Gemini API 오류 %s: %s" % (code, getattr(e, "message", e))}
 
 
 def plan_schema(boxes):
@@ -116,7 +174,8 @@ def make_plan(req):
         text += "\nYour previous plan for this command failed validation: %s\nReturn a corrected plan." % req["feedback"]
     if BACKEND != "claude":
         t0 = time.time()
-        txt, resp, usage = ollama_plan(text, req.get("image_jpeg_b64"), plan_schema(boxes))
+        call = gemini_plan if BACKEND == "gemini" else ollama_plan
+        txt, resp, usage = call(text, req.get("image_jpeg_b64"), plan_schema(boxes))
         dt = time.time() - t0
         if resp.stop_reason == "max_tokens":
             raise RuntimeError("응답이 num_predict 에서 잘림")
@@ -153,6 +212,49 @@ def make_plan(req):
     return plan, dt, resp, usage, text
 
 
+# ---------------------------------------------------------------- P5 물체 검사 (VLM Inspector)
+INSPECT_SYSTEM = open(os.path.join(HERE, "inspect_prompt.txt"), encoding="utf-8").read()
+PHYSICAL = ["Vita 500", "battery", "cube", "eraser", "paper cup", "table tennis ball", "unknown"]
+DEFECT_KINDS = ["none", "no_cap_vita", "label_damage_vita", "dent_ball", "dent_cup", "stain_cube", "unknown"]
+INSPECT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "physical_class": {"type": "string", "enum": PHYSICAL},
+        "quality": {"type": "string", "enum": ["normal", "defective", "unknown"]},
+        "defect_kind": {"type": "string", "enum": DEFECT_KINDS},
+        "judgeable": {"type": "boolean"},
+        "reason": {"type": "string", "maxLength": 160},
+    },
+    "required": ["physical_class", "quality", "defect_kind", "judgeable", "reason"],
+    "additionalProperties": False,
+}
+
+
+def inspect_object(req):
+    """물체 한 개 crop -> 구조화 판정. JSON 해석 실패도 오류가 아니라 result=None 으로 돌려준다 (젯슨이 unknown 처리).
+    좌표 · 관절 · 파지 값은 묻지도 받지도 않는다"""
+    if BACKEND == "claude":
+        raise RuntimeError("inspect 는 Ollama · Gemini 백엔드만 지원")
+    img = req.get("image_jpeg_b64")
+    if not img:
+        raise ValueError("image_jpeg_b64 없음")
+    text = "Inspect the single object in the center of this cropped image. Answer with the JSON schema only."
+    t0 = time.time()
+    if BACKEND == "gemini":                    # 계획과 같은 Gemini (같은 키 · 모델). 오류 · 차단 · 시간 초과면 예외 -> 젯슨은 unknown
+        txt, resp, usage = gemini_plan(text, img, INSPECT_SCHEMA, system=INSPECT_SYSTEM, max_tokens=1024)
+    else:
+        txt, resp, usage = ollama_plan(text, img, INSPECT_SCHEMA, system=INSPECT_SYSTEM, num_predict=200)
+    dt = time.time() - t0
+    try:
+        result, err = json.loads(txt), None
+    except ValueError as e:
+        result, err = None, "JSON 해석 실패: %s" % e
+    if resp.stop_reason == "max_tokens":
+        result, err = None, "응답이 num_predict 에서 잘림"
+    return {"result": result, "raw": txt[:600], "error": err, "latency_s": round(dt, 2), "model": resp.model,
+            "usage": usage}
+
+
 def log_call(req, out, prompt_text):
     os.makedirs(LOG_DIR, exist_ok=True)
     n = int(time.time() * 1000)
@@ -183,23 +285,38 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             self._send(200, {"ok": True, "backend": BACKEND,
-                             "model": OLLAMA_MODEL if BACKEND != "claude" else MODEL})
+                             "model": {"claude": MODEL, "gemini": GEMINI_MODEL}.get(BACKEND, OLLAMA_MODEL)})
         else:
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
-        if self.path != "/plan":
+        if self.path not in ("/plan", "/inspect"):
             return self._send(404, {"error": "not found"})
         try:
             n = int(self.headers.get("Content-Length", 0))
             req = json.loads(self.rfile.read(n).decode("utf-8"))
         except ValueError:
             return self._send(400, {"error": "JSON 요청이 아님"})
+        if self.path == "/inspect":
+            try:
+                out = inspect_object(req)
+            except (RuntimeError, ValueError) as e:
+                return self._send(500, {"error": str(e)})
+            except Exception as e:
+                return self._send(500, {"error": "%s: %s" % (type(e).__name__, e)})
+            os.makedirs(LOG_DIR, exist_ok=True)
+            with _log_lock, open(os.path.join(LOG_DIR, "inspect.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(dict(t=time.time(), tag=req.get("tag"), **out), ensure_ascii=False) + "\n")
+            print("[%s] inspect %.1fs %s %s" % (time.strftime("%H:%M:%S"), out["latency_s"], req.get("tag") or "",
+                                                json.dumps(out["result"], ensure_ascii=False)), flush=True)
+            return self._send(200, out)
         try:
             plan, dt, resp, usage, prompt_text = make_plan(req)
         except (RuntimeError, ValueError) as e:
             return self._send(500, {"error": str(e)})
         except Exception as e:
+            if genai_errors is not None and isinstance(e, genai_errors.APIError):
+                return self._send(*gemini_error(e))
             if anthropic is None or not isinstance(e, anthropic.APIError):
                 return self._send(500, {"error": "%s: %s" % (type(e).__name__, e)})
             return self._send(*claude_error(e))
@@ -243,6 +360,8 @@ if __name__ == "__main__":
         sys.exit(0)
     if BACKEND == "claude":
         desc = "Claude %s, effort %s, fallbacks %s" % (MODEL, EFFORT, "on" if USE_FALLBACKS else "off")
+    elif BACKEND == "gemini":
+        desc = "Gemini %s, thinking %s, timeout %.0fs" % (GEMINI_MODEL, GEMINI_THINKING or "기본", GEMINI_TIMEOUT)
     else:
         desc = "Ollama %s @ %s" % (OLLAMA_MODEL, OLLAMA_URL)
     print("계획기 서버: http://127.0.0.1:%d  (%s)" % (PORT, desc), flush=True)

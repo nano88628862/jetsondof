@@ -26,6 +26,7 @@ from __future__ import print_function
 
 import argparse
 import copy
+import json
 import os
 import sys
 import threading
@@ -55,6 +56,13 @@ class StopRequested(Exception):
 
 class ExecAbort(Exception):
     """안전 중단 (이유 문자열)"""
+
+
+class EdgeCut(ExecAbort):
+    """LOOK 에서 심하게 잘림 (귀퉁이 / 추정 중심 오차 큼). sides = 닿은 화면 변 -> 그쪽 회전 자세로 추가 관측 가능"""
+    def __init__(self, msg, sides):
+        ExecAbort.__init__(self, msg)
+        self.sides = sides
 
 
 # ================================================================ 팔 대리 객체
@@ -145,16 +153,141 @@ def l2_box(label):
     return "right" if RC.base_name(label) in L2_RIGHT else "left"
 
 
+# ================================================================ 집기 · 놓기 순서 (웹 실행기 · real_robot · vla_agent 공용)
+HERE = os.path.dirname(os.path.abspath(__file__))
+HOLD_FILE = os.path.join(HERE, "hold_thresholds.json")   # {"라벨": 여유(도)} - real_robot --measure-hold 로 잰 값
+HOLD_MARGIN = 8.0                                         # 재지 않은 물체: 명령한 닫힘 각보다 이만큼 덜 닫혔으면 잡음
+MAX_RETRY = 2                                             # 빈손이면 다시 관측해 다시 잡는 횟수 (vla_agent 와 같음)
+
+
+class SafetyAbort(ExecAbort):
+    """더 진행하면 안 되는 상태 (자세 읽기 실패 · LOOK 확인 실패 · 그리퍼 읽기 실패 · 놓기 실패 · 동작 중 IK 거부)"""
+
+
+REDETECT_SHOTS = 2      # 파지 직전 · 결과 확인 · LOOK 장면: 같은 자세에서 두 번 관측 (투표 · 위치 안정성)
+
+
+def vote_observe(ctx, a_obs, shots=None):
+    """LOOK 에서 연속 관측 (기본 REDETECT_SHOTS = 2 장, 회전 없음) -> multi_view.vote_groups 로 물체마다 하나.
+    반환 rows (d, 최종 라벨, 파라미터, x 중앙값, y 중앙값, info{votes, mean_conf, n_shots, spread, stable, intact, edge})"""
+    import multi_view as MV
+    n = shots or REDETECT_SHOTS
+    all_shots = []
+    for _ in range(n):
+        rows = RC.observe_roi(ctx["arm"], ctx["cap"], ctx["det"], ctx["classes"], ctx["H"], ctx["cam"], a_obs) or []
+        all_shots.append([dict(box=[float(b) for b in r[0].box[:4]], label=r[1], name=r[1], base=RC.base_name(r[1]),
+                               conf=float(r[0].conf), x=float(r[3]), y=float(r[4]), h=float(r[2]["h"]),
+                               edge=int((r[5] or {}).get("edge", 0)), row=r) for r in rows])
+    out = []
+    for v in MV.vote_groups(all_shots):
+        d, _lab, _p, _x, _y, info = v["row"]
+        info = dict(info or {}, votes=v["votes"], mean_conf=v["mean_conf"], n_shots=v["n_shots"], shots=v["shots"],
+                    spread=v["spread"], stable=v["stable"], intact=v["intact"], edge=v["edge"])
+        out.append((d, v["label"], HM.params_for(v["label"], ctx["a"]), v["x"], v["y"], info))
+    return out
+
+
+def votes_text(info):
+    v = (info or {}).get("votes") or {}
+    return u" · ".join("%s %d" % kv for kv in sorted(v.items(), key=lambda kv: -kv[1]))
+
+
+def plan_motion(arm, row, rows, place_xy):
+    """row (d, label, p, x, y, info) -> (동작 계획 dict, None) 또는 (None, 이유).  place_xy: 놓을 곳 또는 None (들고 멈춤)"""
+    d, label, p, x, y, info = row
+    pl = HM.plan_pick(arm, x, y, p)
+    if pl is None:
+        return None, u"집는 자세 IK 없음 (%.0f, %.0f)" % (x, y)
+    tx, ty, tz, text = pl
+    others = [r[2]["h"] for r in rows if np.hypot(r[3] - x, r[4] - y) > DONE_MM]   # 대상 자신 제외, 잘린 물체 포함
+    zt, ttext = HM.plan_travel(arm, tx, ty, tz, p, place_xy, max(others or [0.0]))
+    return dict(tx=tx, ty=ty, tz=tz, zt=zt, p=p, label=label, x=float(x), y=float(y), place=place_xy,
+                pref=HM.find_pitch(arm, tx, ty, tz) or 180, text=u"%s | %s" % (text, ttext)), None
+
+
+def seq_pick(arm, k):
+    """그리퍼 열기 -> 이동 높이로 물체 위 -> 들기 높이 -> 쥐는 높이 -> 쥐기 -> 들기 -> 이동 높이 (HM.do_pick_place 앞부분)"""
+    p, pref = k["p"], k["pref"]
+    zl = k["tz"] + p["lift"]
+    arm.gripper(int(p["grip_open"]))
+    if not (HM.move_tip(arm, k["tx"], k["ty"], k["zt"], pref, HM.TRAVEL_PITCH_MIN)
+            and HM.move_tip(arm, k["tx"], k["ty"], zl, pref) and HM.move_tip(arm, k["tx"], k["ty"], k["tz"], pref)):
+        return False
+    arm.gripper(int(p["grip_close"]))
+    return HM.move_tip(arm, k["tx"], k["ty"], zl, pref) and \
+        HM.move_tip(arm, k["tx"], k["ty"], k["zt"], pref, HM.TRAVEL_PITCH_MIN)
+
+
+def seq_place(arm, k):
+    """높이를 지킨 채 박스 위 -> 내려 놓기 -> 그리퍼 열기 -> 올라가 LOOK (HM.do_pick_place 뒷부분)"""
+    p, pref, zt = k["p"], k["pref"], k["zt"]
+    bx, by = k["place"]
+    for wx, wy in HM.arc_points(k["tx"], k["ty"], bx, by):
+        if not HM.move_tip(arm, wx, wy, zt, pref, HM.TRAVEL_PITCH_MIN):
+            return False
+    if not HM.move_tip(arm, bx, by, min(zt, max(p["place_z"], HM.TIP_Z_MIN)), pref, HM.TRAVEL_PITCH_MIN):
+        return False
+    arm.gripper(int(p["grip_open"]))
+    HM.move_tip(arm, bx, by, zt, pref, HM.TRAVEL_PITCH_MIN)
+    arm.move_pose(arm.LOOK)
+    return True
+
+
+def read_grip(arm):
+    dev = getattr(arm, "_arm", None)
+    if dev is None:
+        return None
+    for _ in range(3):                                   # 가끔 None 이 온다
+        try:
+            v = dev.Arm_serial_servo_read(6)
+        except Exception:
+            v = None
+        if v is not None:
+            return float(v)
+        time.sleep(0.05)
+    return None
+
+
+def check_hold(arm, k):
+    """그리퍼 서보 (6 번) 가 명령한 닫힘 각까지 닫히지 못했으면 물체를 문 것.
+    반환 (True 잡음 / False 빈손 / None 읽기 실패, 설명). 읽기 실패를 잡음으로 보지 않는다"""
+    time.sleep(0.2)
+    th = {}
+    if os.path.exists(HOLD_FILE):
+        try:
+            with open(HOLD_FILE) as f:
+                th = json.load(f)
+        except ValueError:
+            th = {}
+    ang = read_grip(arm)
+    close = float(k["p"]["grip_close"])
+    base = k["label"].split(":")[0]
+    v = th.get(k["label"], th.get(base, HOLD_MARGIN))
+    if isinstance(v, str) and v.lower() == "skip":     # 종이컵처럼 눌리는 물체: 쥐어도 그리퍼가 거의 끝까지 닫힌다
+        return True, u"그리퍼 %s (명령 %.0f) -> 확인 생략 (눌리는 물체: 놓은 뒤 재관측으로 확인)" % (
+            "-" if ang is None else "%.0f" % ang, float(k["p"]["grip_close"]))
+    margin = float(v)
+    if ang is None:
+        return None, u"그리퍼 서보 읽기 실패"
+    held = ang < close - margin
+    return held, u"그리퍼 %.0f (명령 %.0f, 문턱 %.1f) -> %s" % (ang, close, close - margin, u"잡음" if held else u"빈손")
+
+
 # ================================================================ 실행기
 class Executor(object):
-    """ctx: arm(모듈), cap, det, classes, H, cam, a(hm_args), boxes{이름: (x, y)}
-    motion: True 면 실제 구동. report(state) 는 진행 상태가 바뀔 때마다 불린다 (웹 표시)"""
+    """웹 · 터미널 공용 단일 실행 흐름.  물체 하나마다
+        최신 좌표 (LOOK 두 번 관측, 회전 관측 대상 · LOOK 에서 심하게 잘린 물체는 그 회전 자세에서 두 번 관측 -> LOOK 복귀)
+        -> 사전 점검 (기록 전용 팔로 집기 · 놓기 전체 서보 순서: 서보 범위 · IK · 작업대 · 베이스)
+        -> 집기 -> 그리퍼 서보로 잡았는지 확인 (빈손: 놓고 다시 관측해 최대 MAX_RETRY 회 재시도, 읽기 실패: 안전 중단)
+        -> 놓기 (실패: 안전 중단) -> LOOK 확인 -> 원래 자리가 비었는지 확인
+    ctx: arm(모듈), cap, det, classes, H, cam, a(hm_args), boxes{이름: (x, y)}
+    motion: True 면 실제 구동.  sweep_ok: 웹 '회전 경로 확인' (베이스 회전 사각지대).  report(state): 진행 상태 (웹)"""
 
-    def __init__(self, ctx, motion, stop=None, report=None, level="-", rot_trial=False, sweep_ok=False):
+    def __init__(self, ctx, motion, stop=None, report=None, level="-", sweep_ok=False, max_retry=MAX_RETRY, **_old):
         self.c = ctx
         self.motion = bool(motion)
-        self.rot_trial = bool(rot_trial)          # 웹 '회전 좌표 파지 시험' (검증 통과 자세 · 클래스 · 단일 물체만)
-        self.sweep_ok = bool(sweep_ok)            # 웹 '회전 경로 확인' (베이스 회전 사각지대)
+        self.sweep_ok = bool(sweep_ok)
+        self.max_retry = int(max_retry)
         self.stop = stop or threading.Event()
         self._report = report
         self.a_obs = copy.copy(ctx["a"])
@@ -191,303 +324,304 @@ class Executor(object):
         pe = RC.pose_error(self.c["arm"])
         if pe is None:
             if self.motion:
-                raise ExecAbort(u"서보 자세 읽기 실패 -> 실제 구동 차단")
+                raise SafetyAbort(u"서보 자세 읽기 실패 -> 실제 구동 차단")
             return None
         return pe
 
     def ensure_look(self):
         pe = self.read_pose()
         if pe is not None and pe[0] > LOOK_TOL:
-            raise ExecAbort(u"팔이 LOOK %s 이 아님 (현재 %s, %.0f도 차이)" % (self.c["arm"].LOOK, pe[1], pe[0]))
+            raise SafetyAbort(u"팔이 LOOK %s 이 아님 (현재 %s, %.0f도 차이)" % (self.c["arm"].LOOK, pe[1], pe[0]))
         return pe
 
     def observe(self):
-        c = self.c
-        return RC.observe_roi(c["arm"], c["cap"], c["det"], c["classes"], c["H"], c["cam"], self.a_obs) or []
+        """LOOK 두 번 관측 (vote_observe). L2 ~ L5 · 파지 직전 · 결과 확인 모두 이것"""
+        return vote_observe(self.c, self.a_obs)
 
     def edge(self, d):
         x1, y1, x2, y2 = d.box[:4]
         w, h = self.frame_wh
         return x1 <= EDGE_PX or y1 <= EDGE_PX or x2 >= w - 1 - EDGE_PX or y2 >= h - 1 - EDGE_PX
 
-    def locate(self, name, hint, rows1, rows2):
-        """최신 좌표 재검출: 같은 종류 · hint 에 가장 가까운 것. 불확실하면 ExecAbort"""
+    def edge_note(self, box, label, h, where):
+        """화면 가장자리 잘림은 참고 정보 (차단하지 않음). 반환 (닿은 변, 심한 잘림 여부)"""
+        import multi_view as MV
+        sides, est, severe = MV.edge_info(box, self.c["H"], self.c["cam"], label, float(h))
+        if sides:
+            txt = u"%s %s 화면 %s 변 잘림%s" % (where, label, "/".join(sides),
+                                           (u" (추정 중심 오차 %.0f mm)" % est) if est is not None else u"")
+            self.report(u"참고: " + txt)
+            if self.state["tasks"]:
+                self.state["tasks"][-1]["warn"] = txt
+        return sides, severe
+
+    def locate(self, name, hint, rows):
+        """LOOK 최신 좌표 (3 장 투표 결과). 같은 물체 = 최종 클래스가 같거나 그 클래스에 표가 있는 것 중 hint 에 가장 가까운 것.
+        클래스 이중 검출은 차단하지 않는다. 위치를 정할 수 없을 때 (못 찾음 · 같은 종류 둘 · 불안정) 만 ExecAbort.
+        반환 (확정 클래스 + 최신 위치 row, 닿은 변, 심한 잘림)"""
         base = RC.base_name(name)
-        c1 = sorted([(float(np.hypot(r[3] - hint[0], r[4] - hint[1])), i) for i, r in enumerate(rows1)
-                     if RC.base_name(r[1]) == base])
+        c1 = sorted([(float(np.hypot(r[3] - hint[0], r[4] - hint[1])), i) for i, r in enumerate(rows)
+                     if RC.base_name(r[1]) == base or base in ((r[5] or {}).get("votes") or {})])
         if not c1 or c1[0][0] > RC.REMATCH_MM:
             raise ExecAbort(u"%s 를 (%.0f, %.0f) 근처 %.0f mm 안에서 찾지 못함" % (name, hint[0], hint[1], RC.REMATCH_MM))
         if len(c1) > 1 and c1[1][0] - c1[0][0] < AMBIG_MM:
-            raise ExecAbort(u"같은 종류 후보 두 개가 비슷한 거리 (%.0f / %.0f mm) -> 대상 불확실" % (c1[0][0], c1[1][0]))
-        r1 = rows1[c1[0][1]]
-        if self.edge(r1[0]):
-            raise ExecAbort(u"%s 가 화면 가장자리에 걸림 -> 위치 불확실" % r1[1])
-        c2 = sorted([(float(np.hypot(r[3] - r1[3], r[4] - r1[4])), i) for i, r in enumerate(rows2)
-                     if RC.base_name(r[1]) == base])
-        if not c2 or c2[0][0] > STABLE_MM:
-            raise ExecAbort(u"%s 위치가 두 관측에서 %s -> 불확실" % (
-                r1[1], (u"%.0f mm 차이" % c2[0][0]) if c2 else u"두 번째 관측에 없음"))
-        return rows2[c2[0][1]]
+            raise ExecAbort(u"같은 종류 물체 두 개가 비슷한 거리 (%.0f / %.0f mm) -> 대상 불확실" % (c1[0][0], c1[1][0]))
+        r = rows[c1[0][1]]
+        info = r[5] or {}
+        if not info.get("stable", True):
+            raise ExecAbort(u"%s 위치 불안정 (재검출 위치 차이 %.0f mm)" % (r[1], info.get("spread", 0)))
+        sides, severe = self.edge_note(r[0].box, r[1], r[2]["h"], u"LOOK") if not info.get("intact", True) else ([], False)
+        if info.get("votes") and len(info["votes"]) > 1:
+            self.report(u"참고: 클래스 투표 %s -> %s (계획 클래스 %s 사용)" % (votes_text(info), r[1], name))
+        row = (r[0], name, HM.params_for(name, self.c["a"]), r[3], r[4], info)     # 확정 클래스 + 최신 위치
+        return row, sides, severe
 
-    # ---------------------------------------------------------------- 물체 하나
-    def pick_place(self, row, rows, box_name, verify=None):
-        """verify(label, x, y) -> True(옮겨짐) 를 주면 결과 확인을 LOOK 재관측 대신 그 함수로 (회전 관측 대상)"""
-        arm = self.c["arm"]
-        d, label, p, x, y, info = row
-        place = None if box_name in (None, "none") else tuple(self.c["boxes"][box_name])
-        pl = HM.plan_pick(arm, x, y, p)
-        if pl is None:
-            raise ExecAbort(u"집는 자세 IK 없음 (%.0f, %.0f)" % (x, y))
-        tx, ty, tz, text = pl
-        self.check_stop()
-        others =[r for r in rows if np.hypot(r[3] - x, r[4] - y) > DONE_MM]     # 대상 자신 (다른 관측 포함) 제외
-        clear_h = max([r[2]["h"] for r in others] or [0.0])
-        pe = self.read_pose()
-        start = pe[1] if pe else arm.LOOK
-        self.report(u"사전 점검 (IK · 서보 범위 · 경로)", state=u"점검", detail=text)
-        sim = ArmProxy(arm, False, start=start)
-        if not HM.do_pick_place(sim, tx, ty, tz, p, place, clear_h):
-            raise ExecAbort(u"사전 점검: 경로 중 갈 수 없는 지점 (IK · 작업 영역 거부)")
-        ok, why = check_prims(start, sim.prims)
-        if not ok:
-            raise ExecAbort(u"사전 점검 실패: " + why)
-        n_moves = sum(1 for k, _ in sim.prims if k == "move")
-        if not self.motion:
-            self.report(u"Dry-run: 사전 점검 통과 (모터 명령 %d개 계산, 보내지 않음)" % len(sim.prims),
-                        state=u"dry 통과", prims=len(sim.prims))
-            return True
-        self.check_stop()
-        phase = {"closed": False, "n": 0}
-
-        def on_prim(kind, val, px):
-            phase["n"] += 1
-            if kind == "grip":
-                if not phase["closed"] and val >= p["grip_close"] - 1:
-                    phase["closed"] = True
-                    self.report(u"쥐기 (그리퍼 %g)" % val, state=u"쥐기")
-                elif phase["closed"]:
-                    self.report(u"놓기 (그리퍼 %g)" % val, state=u"놓기")
-                else:
-                    self.report(u"그리퍼 열기 (%g)" % val, state=u"접근")
-            else:
-                st = (u"LOOK 복귀" if px._is_look(val) else (u"이동 (쥔 채)" if phase["closed"] else u"접근"))
-                self.report(u"%s  %d/%d" % (st, phase["n"], len(sim.prims)), state=st)
-
-        real = ArmProxy(arm, True, stop=self.stop, on_prim=on_prim, start=start)
-        if not HM.do_pick_place(real, tx, ty, tz, p, place, clear_h):
-            raise ExecAbort(u"실행 중 이동 거부 (IK) -> LOOK 복귀")
-        pe = self.read_pose()                                    # 실제 구동: 읽기 실패면 ExecAbort
-        if pe[0] > LOOK_TOL:
-            raise ExecAbort(u"실행 뒤 LOOK 복귀 확인 실패 (%s, %.0f도)" % (pe[1], pe[0]))
-        if place is None:
-            self.report(u"들고 정지 (LOOK)", state=u"들고 정지")
-            return True
-        self.report(u"결과 확인 (재관측)")
-        if verify is not None:
-            if not verify(label, x, y):
-                raise ExecAbort(u"%s 가 원래 자리에 그대로 있음 (회전 관측 확인) -> 집기 실패 추정" % label)
-        else:
-            after = self.observe()
-            left = [r for r in after if RC.base_name(r[1]) == RC.base_name(label)
-                    and np.hypot(r[3] - x, r[4] - y) <= DONE_MM]
-            if left:
-                raise ExecAbort(u"%s 가 원래 자리에 그대로 있음 -> 집기 실패 추정" % label)
-        self.report(u"%s -> %s 완료" % (label, box_name), state=u"완료")
-        return True
-
-    # ---------------------------------------------------------------- 회전 관측 대상 (시험 모드)
-    def rot_allowed(self, o, steps, st):
-        """회전 관측 좌표 대상을 집어도 되는지 -> (허용, 이유). 모든 조건을 만족해야 허용:
-        차단 사유가 '회전 관측 좌표' 하나뿐 (잘림 · 모호 · 불안정 없음) / 웹 '회전 좌표 파지 시험' 켬 /
-        rot_grasp_validation.json 에 그 자세 · 클래스가 통과로 기록됨 / 단일 물체 place / (실제 구동이면) 회전 경로 확인"""
-        import multi_view as MV
-        block = o.get("block") or []
-        if not block or not all(u"회전 관측 좌표" in b for b in block):
-            return False, u""
-        if not self.rot_trial:
-            return False, u"웹 '회전 좌표 파지 시험' 꺼짐"
-        if o.get("rep_s1") is None:
-            return False, u"관측 자세 정보 없음"
-        ok, txt = MV.rot_view_status(o["rep_s1"], RC.base_name(o["name"]))
-        if not ok:
-            return False, txt
-        if len(steps) > MV.ROT_TRIAL_MAX_STEPS:
-            return False, u"시험 모드는 물체 하나만 (계획 %d단계)" % len(steps)
-        if st.get("action", "place") != "place":
-            return False, u"시험 모드는 place 만 (hold 안 됨)"
-        if self.motion and not self.sweep_ok:
-            return False, u"'회전 경로 확인' 필요"
-        return True, txt
-
-    def locate_rot(self, o, label, v1, v2):
-        """회전 자세 두 번 관측 (각 2 프레임) 에서 대상 확정. LOOK 의 locate 와 같은 기준 (못 찾음 · 모호 · 잘림 · 불안정 -> 중단)"""
-        import multi_view as MV
-
-        def cands(v, x0, y0):
-            c = [(float(np.hypot(d["x"] - x0, d["y"] - y0)), i) for i, d in enumerate(v["dets"]) if d["base"] == label]
-            return sorted(c)
-        c1 = cands(v1, o["x"], o["y"])
+    def locate_rot(self, o, label, v):
+        """회전 자세 3 장 투표 관측에서 대상 확정. 클래스 이중 검출 · 잘림은 참고, 못 찾음 · 같은 종류 둘 · 불안정만 중단"""
+        c1 = sorted([(float(np.hypot(d["x"] - o["x"], d["y"] - o["y"])), i) for i, d in enumerate(v["dets"])
+                     if d["base"] == label or label in (d.get("votes") or {})])
         if not c1 or c1[0][0] > RC.REMATCH_MM:
-            raise ExecAbort(u"%s 를 %s 에서 (%.0f, %.0f) 근처 %.0f mm 안에 못 찾음" % (label, v1["name"], o["x"], o["y"], RC.REMATCH_MM))
+            raise ExecAbort(u"%s 를 %s 에서 (%.0f, %.0f) 근처 %.0f mm 안에 못 찾음" % (label, v["name"], o["x"], o["y"], RC.REMATCH_MM))
         if len(c1) > 1 and c1[1][0] - c1[0][0] < AMBIG_MM:
-            raise ExecAbort(u"같은 종류 후보 두 개가 비슷한 거리 -> 대상 불확실 (%s)" % v1["name"])
-        d1 = v1["dets"][c1[0][1]]
-        if d1["edge"]:
-            raise ExecAbort(u"%s 가 %s 화면 가장자리에 걸림 -> 위치 불확실" % (label, v1["name"]))
-        if not d1["stable"]:
-            raise ExecAbort(u"%s 첫 관측 두 프레임 위치 불안정" % label)
-        if any(e["base"] != label and MV._iou(e["box"], d1["box"]) >= MV.DUP_IOU for e in v1["dets"]):
-            raise ExecAbort(u"%s 와 같은 상자에 다른 클래스 검출 -> 클래스 모호" % label)
-        c2 = cands(v2, d1["x"], d1["y"])
-        if not c2 or c2[0][0] > STABLE_MM:
-            raise ExecAbort(u"%s 위치가 두 번째 관측에서 %s -> 불확실" % (
-                label, (u"%.0f mm 차이" % c2[0][0]) if c2 else u"안 보임"))
-        d2 = v2["dets"][c2[0][1]]
-        if d2["edge"] or not d2["stable"]:
-            raise ExecAbort(u"%s 두 번째 관측에서 잘림 / 불안정" % label)
-        return d2
+            raise ExecAbort(u"같은 종류 물체 두 개가 비슷한 거리 -> 대상 불확실 (%s)" % v["name"])
+        d = v["dets"][c1[0][1]]
+        if not d["stable"]:
+            raise ExecAbort(u"%s 위치 불안정 (%s 3회 관측 차이 %.0f mm)" % (label, v["name"], d.get("spread", 0)))
+        if d["edge"]:
+            self.report(u"참고: %s %s 화면 %s 변 잘림" % (v["name"], label, "/".join(d.get("edge_sides") or [])))
+        if len(d.get("votes") or {}) > 1:
+            self.report(u"참고: %s 클래스 투표 %s" % (v["name"], votes_text(d)))
+        return d
 
-    def _rot_step(self, o, box, by_id):
-        """회전 관측 대상: 그 회전 자세로 가서 2 회 재검출 -> 최신 로봇 좌표 -> LOOK 복귀 -> 기존 사전 점검 · 파지 (pick_place)
-        -> 그 회전 자세에서 원래 자리가 비었는지 확인 -> LOOK.  반환 집은 위치 (x, y)"""
+    def _known(self, by_id, exclude=None):
+        return [dict(x=q["x"], y=q["y"], h=q.get("h") or 0.0, name=q["name"]) for q in (by_id or {}).values()
+                if q is not exclude and "x" in q]
+
+    def rot_locate(self, o, s1, by_id):
+        """회전 자세 s1 에서 두 번 재검출 -> 최신 로봇 좌표 -> LOOK 복귀. 반환 (row, rows)"""
         import multi_view as MV
-        s1 = float(o["rep_s1"])
-        vname = MV.view_name(s1)
         label = RC.base_name(o["name"])
-        p = HM.params_for(label, self.c["a"])
-        self.ensure_look()
-        rows0 = self.observe()                                 # LOOK 에서 보이는 다른 물체 (이동 높이 · 경로용)
-        known = [dict(x=q["x"], y=q["y"], h=q.get("h") or 0.0, name=q["name"]) for q in by_id.values()
-                 if q is not o and "x" in q]
-        known += [dict(x=r[3], y=r[4], h=r[2]["h"], name=r[1]) for r in rows0]
-        if not self.motion:
-            self.report(u"Dry-run: %s 회전 재검출은 실제 구동에서만. 통합 좌표로 사전 점검" % vname, state=u"점검")
-            row = (None, label, p, float(o["x"]), float(o["y"]), {})
-            self.pick_place(row, rows0, box)
-            return (row[3], row[4])
+        p = HM.params_for(o["name"] if ":" in o["name"] else label, self.c["a"])
+        if not self.motion:                                    # Dry-run: 회전하지 않으므로 통합 좌표로 사전 점검
+            self.report(u"Dry-run: %s 회전 재검출은 실제 구동에서. 통합 좌표 사용" % MV.view_name(s1))
+            return (None, o["name"], p, float(o["x"]), float(o["y"]), {}), []
+        if not self.sweep_ok:
+            raise ExecAbort(u"%s 로 회전해야 함 -> 웹 '회전 경로 확인' 필요 (베이스 회전 사각지대)" % MV.view_name(s1))
+        rows0 = self.observe()
+        known = self._known(by_id, o) + [dict(x=r[3], y=r[4], h=r[2]["h"], name=r[1]) for r in rows0]
         look_poly = MV.footprint(self.c["H"], self.c["cam"], MV.LOOK_S1)
         side_poly = MV.footprint(self.c["H"], self.c["cam"], s1)
-        sc = MV.Scanner(self.c, True, self.stop, lambda text, **kw: self.report(text), sweep_ok=self.sweep_ok)
+        sc = MV.Scanner(self.c, True, self.stop, lambda text, **kw: self.report(text), sweep_ok=True)
         try:
-            self.report(u"%s 로 회전 (최신 좌표 재검출)" % vname, state=u"회전")
+            self.report(u"%s 로 회전 (최신 좌표 재검출)" % MV.view_name(s1), state=u"회전")
             sc.goto(s1, known, [look_poly])
             self.check_stop()
-            v1 = sc.capture(s1)
-            v2 = sc.capture(s1)
-            d = self.locate_rot(o, label, v1, v2)
-            self.report(u"%s 재검출 (%.0f, %.0f) -> LOOK 복귀" % (vname, d["x"], d["y"]), state=u"재검출 OK",
-                        xy=[round(d["x"]), round(d["y"])], label=label)
-            sc.goto(MV.LOOK_S1, known, [look_poly, side_poly])
-        except MV.ScanStop:
-            raise StopRequested()                              # 지금 자세에서 멈춤 (강제 LOOK 복귀 안 함)
-        except MV.ScanAbort as e:
-            raise ExecAbort(u"회전 재검출 중단: %s" % e)
-        self.ensure_look()
-        rows_v = [(None, q["name"], {"h": q["h"]}, q["x"], q["y"], {}) for q in v2["dets"]]
-        row = (None, label, p, float(d["x"]), float(d["y"]), {})
-
-        def verify(lbl, x, y):
+            v2 = sc.capture(s1, shots=REDETECT_SHOTS)               # 그 회전 자세에서 두 번 재검출
             try:
-                sc.goto(s1, known, [look_poly])
-                v = sc.capture(s1)
-                sc.goto(MV.LOOK_S1, known, [look_poly, side_poly])
-            except (MV.ScanStop, MV.ScanAbort) as e:
-                raise ExecAbort(u"결과 확인용 회전 실패: %s" % e)
-            return not [q for q in v["dets"] if q["base"] == RC.base_name(lbl) and np.hypot(q["x"] - x, q["y"] - y) <= DONE_MM]
-        self.pick_place(row, rows0 + rows_v, box, verify=verify)
-        return (row[3], row[4])
+                d = self.locate_rot(o, label, v2)
+            finally:
+                sc.goto(MV.LOOK_S1, known, [look_poly, side_poly])      # 찾았든 못 찾았든 LOOK 으로 돌아온다
+        except MV.ScanStop:
+            raise StopRequested()                                    # 지금 자세에서 멈춤 (강제 LOOK 복귀 안 함)
+        except MV.ScanAbort as e:
+            raise SafetyAbort(u"회전 관측 중단: %s" % e)
+        self.ensure_look()
+        rows = rows0 + [(None, q["name"], {"h": q["h"]}, q["x"], q["y"], {}) for q in v2["dets"]]
+        self.report(u"%s 재검출 (%.0f, %.0f) -> LOOK" % (MV.view_name(s1), d["x"], d["y"]), state=u"재검출 OK",
+                    xy=[round(d["x"]), round(d["y"])], label=o["name"], view=MV.view_name(s1), votes=votes_text(d))
+        return (None, o["name"], HM.params_for(o["name"], self.c["a"]), float(d["x"]), float(d["y"]), d), rows
 
-    # ---------------------------------------------------------------- L3 / L4 : 검증된 계획의 단계
+    def relocate(self, o, by_id):
+        """최신 좌표 확보. 회전 관측 대상은 그 자세에서, LOOK 대상은 LOOK 에서 (심하게 잘렸고 회전할 수 있으면 잘린 쪽에서 다시).
+        반환 (row, 주변 rows, 사용한 서보 1 각도)"""
+        s1 = float(o.get("rep_s1") or 90.0)
+        if abs(s1 - 90.0) > 0.5:
+            row, rows = self.rot_locate(o, s1, by_id)
+            return row, rows, s1
+        self.ensure_look()
+        self.report(u"최신 좌표 재검출 (%s)" % o["name"], state=u"재검출")
+        rows2 = self.observe()                                     # 3 장 투표
+        self.check_stop()
+        row, sides, severe = self.locate(o["name"], (o["x"], o["y"]), rows2)
+        lr = [s for s in sides if s in ("left", "right")]
+        if severe and len(lr) == 1 and self.motion and self.sweep_ok:
+            s1b = 110.0 if lr[0] == "left" else 70.0               # 화면 왼쪽 = 로봇 왼쪽 (+y) -> 베이스 110
+            try:
+                row2, rows_b = self.rot_locate(dict(o, x=row[3], y=row[4]), s1b, by_id)
+                return row2, rows_b, s1b
+            except ExecAbort as e:
+                if isinstance(e, SafetyAbort):
+                    raise
+                self.report(u"추가 관측 실패 -> LOOK 좌표로 진행: %s" % e)
+        self.report(state=u"재검출 OK", xy=[round(row[3]), round(row[4])], label=row[1], votes=votes_text(row[5]))
+        return row, rows2, 90.0
+
+    def verify_gone(self, row, s1, by_id):
+        """놓은 뒤: 원래 자리에 같은 종류가 남아 있는지 (True 비었음 / False 남아 있음 / None 확인 못 함)"""
+        import multi_view as MV
+        label, x, y = row[1], row[3], row[4]
+        if abs(s1 - 90.0) <= 0.5:
+            dets = [(k, r[3], r[4]) for r in self.observe() for k in ([r[1]] + list(((r[5] or {}).get("votes") or {}).keys()))]
+        else:
+            look_poly = MV.footprint(self.c["H"], self.c["cam"], MV.LOOK_S1)
+            sc = MV.Scanner(self.c, True, self.stop, lambda text, **kw: self.report(text), sweep_ok=self.sweep_ok)
+            try:
+                sc.goto(s1, self._known(by_id), [look_poly])
+                v = sc.capture(s1)
+                sc.goto(MV.LOOK_S1, self._known(by_id), [look_poly])
+            except (MV.ScanStop, MV.ScanAbort) as e:
+                self.report(u"결과 확인용 회전 못 함: %s" % e)
+                return None
+            dets = [(k, q["x"], q["y"]) for q in v["dets"] for k in ([q["name"]] + list((q.get("votes") or {}).keys()))]
+        return not [1 for n, qx, qy in dets if RC.base_name(n) == RC.base_name(label)
+                    and np.hypot(qx - x, qy - y) <= DONE_MM]
+
+    # ---------------------------------------------------------------- 물체 하나 (관측 -> 점검 -> 집기 -> 확인 -> 놓기)
+    def grasp(self, o, box, by_id, done):
+        """반환 (집은 위치 x, y). 물체 단위 실패는 ExecAbort, 안전 문제는 SafetyAbort"""
+        arm = self.c["arm"]
+        place_xy = None if box in (None, "none") else tuple(self.c["boxes"][box])
+        for attempt in range(1 + self.max_retry):
+            self.check_stop()
+            self.ensure_look()
+            row, rows, s1 = self.relocate(o, by_id)
+            if any(np.hypot(row[3] - dx, row[4] - dy) <= DONE_MM for dx, dy in done):
+                raise ExecAbort(u"%s (%.0f, %.0f) 는 이번 작업에서 이미 처리한 위치 -> 중복 작업 방지" % (row[1], row[3], row[4]))
+            k, err = plan_motion(arm, row, rows, place_xy)
+            if k is None:
+                raise ExecAbort(err)
+            pe = self.read_pose()
+            start = pe[1] if pe else arm.LOOK
+            self.report(u"사전 점검 (IK · 서보 범위 · 경로)", state=u"점검", detail=k["text"], attempt=attempt + 1)
+            sim = ArmProxy(arm, False, start=start)
+            ok = seq_pick(sim, k) and (seq_place(sim, k) if place_xy else (sim.move_pose(arm.LOOK) or True))
+            if not ok:
+                raise ExecAbort(u"사전 점검: 경로 중 갈 수 없는 지점 (IK · 작업 영역 거부)")
+            ok, why = check_prims(start, sim.prims)
+            if not ok:
+                raise ExecAbort(u"사전 점검 실패: " + why)
+            if not self.motion:
+                self.report(u"Dry-run: 사전 점검 통과 (모터 명령 %d개 계산, 보내지 않음)" % len(sim.prims),
+                            state=u"dry 통과", prims=len(sim.prims))
+                return (row[3], row[4])
+            self.check_stop()
+            real = ArmProxy(arm, True, stop=self.stop, start=start)
+            self.report(u"집기 %s (%d/%d)" % (row[1], attempt + 1, 1 + self.max_retry), state=u"집기")
+            if not seq_pick(real, k):
+                real.move_pose(arm.LOOK)
+                raise SafetyAbort(u"집기 중 이동 거부 (IK) -> LOOK 복귀")
+            held, txt = check_hold(arm, k)
+            self.report(u"파지 확인: " + txt, hold=txt)
+            if held is None:                                       # 읽기 실패를 성공으로 보지 않는다
+                raise SafetyAbort(u"파지 확인 불가 (%s) -> 멈춤. 물체를 들고 있을 수 있음: 손으로 받친 뒤 그리퍼 열기" % txt)
+            if not held:
+                self.report(u"빈손 -> 그리퍼 열고 LOOK, 다시 관측", state=u"재시도")
+                real.gripper(int(k["p"]["grip_open"]))
+                real.move_pose(arm.LOOK)
+                time.sleep(0.6)
+                o = dict(o, x=row[3], y=row[4])
+                continue
+            if place_xy is None:                                   # hold: 쥔 채 LOOK
+                real.move_pose(arm.LOOK)
+                self.ensure_look()
+                self.report(u"들고 정지 (LOOK)", state=u"들고 정지")
+                return (row[3], row[4])
+            self.report(u"놓기 -> %s" % box, state=u"놓기")
+            if not seq_place(real, k):
+                real.move_pose(arm.LOOK)
+                raise SafetyAbort(u"놓기 실패 (박스 쪽 IK 거부) -> 물체를 든 채일 수 있음")
+            self.ensure_look()
+            time.sleep(0.6)
+            gone = self.verify_gone(row, s1, by_id)
+            if gone is None:
+                self.report(u"%s -> %s 놓음 (원래 자리 확인 못 함)" % (row[1], box), state=u"완료(확인 못 함)")
+                return (row[3], row[4])
+            if gone:
+                self.report(u"%s -> %s 완료" % (row[1], box), state=u"완료")
+                return (row[3], row[4])
+            self.report(u"원래 자리에 %s 가 그대로 -> 다시 시도" % row[1], state=u"재시도")
+            o = dict(o, x=row[3], y=row[4])
+        raise ExecAbort(u"%s 파지 %d회 실패" % (o["name"], 1 + self.max_retry))
+
+    def _object(self, o, box, by_id, done):
+        """한 물체 처리. 반환 결과 문자열 (ok / 실패 이유). 안전 문제 · 정지는 예외로 올린다"""
+        import vla_bridge as VB
+        if o.get("graspable") is False:
+            why = u"; ".join(o.get("block") or [u"파지 불가"])
+            self.report(u"건너뜀: %s" % why, state=u"차단", detail=why)
+            return u"차단: " + why
+        if VB.unknown_subtype(o["name"]):
+            self.report(u"건너뜀: 불량 세부 종류 불명 (파지값 없음)", state=u"차단")
+            return u"차단: 불량 세부 종류 불명"
+        try:
+            xy = self.grasp(o, box, by_id, done)
+            done.append(xy)
+            return u"ok"
+        except SafetyAbort:
+            raise
+        except ExecAbort as e:
+            self.report(u"실패: %s -> 다음 단계" % e, state=u"실패", detail=str(e))
+            return u"실패: %s" % e
+
+    # ---------------------------------------------------------------- L3 / L4 / L5 : 검증된 계획의 단계
     def run_steps(self, steps, objects):
-        """steps: validator 를 통과한 계획의 steps. objects: 계획에 쓴 장면 (id -> 이름, x, y)"""
+        """steps: validator 를 통과한 계획. objects: 계획에 쓴 장면 (id -> 이름, x, y, rep_s1, graspable, block)"""
         by_id = {o["id"]: o for o in objects}
         return self._run(lambda: self._steps(steps, by_id))
 
     def _steps(self, steps, by_id):
-        done = []                                              # 이번 작업에서 이미 처리한 위치 (중복 작업 방지)
+        done, results = [], []
         for st in steps:
             o = by_id[st["object_id"]]
             box = "none" if st.get("action", "place") == "hold" else st["box"]
             self.new_task(target=o["name"], box=box, plan_xy=[o["x"], o["y"]])
-            if o.get("graspable") is False:                    # 다중 관측 장면: 회전 좌표 · 잘림 · 모호 -> 파지 금지
-                ok_rot, why_rot = self.rot_allowed(o, steps, st)
-                if not ok_rot:
-                    raise ExecAbort(u"파지 차단 (%s): %s%s" % (o["name"], "; ".join(o.get("block") or [u"파지 불가"]),
-                                                          (u" | " + why_rot) if why_rot else u""))
-                self.check_stop()
-                xy = self._rot_step(o, box, by_id)
-                done.append(xy)
-                continue
-            self.check_stop()
-            self.ensure_look()
-            self.report(u"최신 좌표 재검출 (%s)" % o["name"], state=u"재검출")
-            rows1, rows2 = self.observe(), self.observe()
-            self.check_stop()                                  # 정지 요청이 안전 중단 판정보다 먼저
-            row = self.locate(o["name"], (o["x"], o["y"]), rows1, rows2)
-            if any(np.hypot(row[3] - dx, row[4] - dy) <= DONE_MM for dx, dy in done):
-                raise ExecAbort(u"%s (%.0f, %.0f) 는 이번 작업에서 이미 처리한 위치 -> 중복 작업 방지" % (row[1], row[3], row[4]))
-            self.report(state=u"재검출 OK", xy=[round(row[3]), round(row[4])], label=row[1])
-            self.pick_place(row, rows2, box)
-            done.append((row[3], row[4]))
-        return u"계획 %d단계 %s" % (len(steps), u"완료" if self.motion else u"모의 통과")
+            results.append(self._object(o, box, by_id, done))
+        self.state["results"] = results
+        n = results.count(u"ok")
+        return u"계획 %d단계 중 %d개 %s" % (len(steps), n, u"완료" if self.motion else u"모의 통과")
 
     # ---------------------------------------------------------------- L2 : 고정 분류
     def run_l2(self, max_items=L2_MAX_ITEMS, scene=None):
-        """scene: 다중 관측 통합 목록 (multi_view.fuse). 주면 파지 불가 물체는 '차단' 으로 표시하고 건너뛴다
-        (LOOK 에서 잘린 물체도 중단 대신 건너뜀). 없으면 기존 LOOK 동작 그대로"""
+        """scene: 다중 관측 통합 목록 (없으면 LOOK 두 번 관측으로 만든다). 비타500 · 종이컵 -> 오른쪽, 나머지 정상 -> 왼쪽"""
         return self._run(lambda: self._l2(max_items, scene))
 
     def _l2(self, max_items, scene=None):
-        done, moved = [], 0                                     # done: 모의에서 이미 처리한 위치 (물체가 그대로이므로)
-        blocked = []
-        if scene is not None:
-            for o in scene:
-                why = list(o.get("block") or [])
-                if not why and l2_box(o["name"]) is None:
-                    why = [u"L2 대상 아님 (불량품 · 모호)"]
-                if why:
-                    blocked.append((o["x"], o["y"]))
-                    self.new_task(target=o["name"], box=l2_box(o["name"]) if not o.get("ambiguous") else "-",
-                                  plan_xy=[round(o["x"]), round(o["y"])], state=u"차단", detail="; ".join(why))
-        while moved < max_items:
-            self.check_stop()
+        if scene is None:
             self.ensure_look()
-            self.report(u"관측 (L2 대상 찾기)")
-            rows1 = self.observe()
-            cands, skipped = [], []
-            for r in rows1:
-                if any(np.hypot(r[3] - dx, r[4] - dy) <= DONE_MM for dx, dy in done):
-                    continue
-                if scene is not None and (self.edge(r[0]) or
-                                          any(np.hypot(r[3] - bx, r[4] - by) <= DONE_MM for bx, by in blocked)):
-                    continue                                   # 다중 관측 모드: 차단 · 잘린 물체는 건너뜀
-                (cands if l2_box(r[1]) else skipped).append(r)
-            if skipped and not moved:
-                print(u"  [L2] 대상 아님 (불량품): %s" % ", ".join("%s (%.0f, %.0f)" % (r[1], r[3], r[4]) for r in skipped))
-            if not cands:
+            scene = []
+            for r in self.observe():                                # LOOK 두 번 관측
+                info = r[5] or {}
+                st = info.get("stable", True)
+                scene.append(dict(id=len(scene), name=r[1], x=float(r[3]), y=float(r[4]), h=float(r[2]["h"]),
+                                  conf=float((info.get("mean_conf") or {}).get(RC.base_name(r[1]), r[0].conf)),
+                                  votes=info.get("votes"), rep_s1=90.0, graspable=st,
+                                  block=[] if st else [u"위치 불안정 (재검출 위치 차이 %.0f mm)" % info.get("spread", 0)]))
+        by_id = {o["id"]: o for o in scene}
+        done, results = [], []
+        for o in sorted(scene, key=lambda o: -float(o.get("conf") or 0)):
+            box = l2_box(o["name"]) if not o["name"].startswith("ambiguous:") else None
+            if box is None:
+                self.new_task(target=o["name"], box="-", plan_xy=[round(o["x"]), round(o["y"])], state=u"대상 아님",
+                              detail=u"불량품 · 모호 (L2 고정 규칙 대상 아님)")
+                continue
+            if len([r for r in results if r == u"ok"]) >= max_items:
                 break
-            r = cands[0]                                       # observe 순서 = conf 높은 순
-            box = l2_box(r[1])
-            self.new_task(target=r[1], box=box, plan_xy=[round(r[3]), round(r[4])])
-            self.report(u"최신 좌표 재검출 (%s)" % r[1], state=u"재검출")
-            rows2 = self.observe()
-            self.check_stop()                                  # 정지 요청이 안전 중단 판정보다 먼저
-            row = self.locate(r[1], (r[3], r[4]), rows1, rows2)
-            self.report(state=u"재검출 OK", xy=[round(row[3]), round(row[4])], label=row[1])
-            self.pick_place(row, rows1, box)
-            done.append((row[3], row[4]))
-            moved += 1
-        return u"L2 %d개 %s%s" % (moved, u"옮김" if self.motion else u"모의 통과",
-                                 u" (상한 %d 도달)" % max_items if moved >= max_items else u", 남은 대상 없음")
+            self.check_stop()
+            self.new_task(target=o["name"], box=box, plan_xy=[round(o["x"]), round(o["y"])])
+            results.append(self._object(o, box, by_id, done))
+        self.state["results"] = results
+        return u"L2 %d개 중 %d개 %s" % (len(results), results.count(u"ok"), u"옮김" if self.motion else u"모의 통과")
 
     # ---------------------------------------------------------------- 공통
     def _run(self, body):
         try:
             msg = body()
-            self.state.update(result="ok", reason=None)
+            res = self.state.get("results") or []
+            self.state.update(result="ok" if all(r == u"ok" for r in res) else "partial",
+                              reason=None if all(r == u"ok" for r in res) else u"; ".join(r for r in res if r != u"ok"))
             self.report(msg)
         except StopRequested:
-            self.state.update(result="stopped", reason=u"사용자 정지 (LOOK 복귀까지만 허용)")
+            self.state.update(result="stopped", reason=u"사용자 정지 (지금 자세에서 멈춤)")
             self.report(u"정지됨", **({"state": u"정지"} if self.state["tasks"] else {}))
         except ExecAbort as e:
             self.state.update(result="aborted", reason=str(e))

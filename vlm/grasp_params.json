@@ -25,5 +25,9 @@
   "paper cup": {
     "h": 70.0,
     "grip_close": 165.0
+  },
+  "Vita 500": {
+    "grasp_depth": 0.0,
+    "reach": 25.0
   }
 }

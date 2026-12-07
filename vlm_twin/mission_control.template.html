@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>응팔 Mission Control</title>
+<style>
+:root{--bg:#f4f5f7;--panel:#fff;--ink:#1d232b;--sub:#5d6875;--line:#d9dde3;--grid:#eceef1;--acc:#2563eb;
+--ok:#15803d;--bad:#c2410c;--warn:#b45309;--unk:#8a94a1;--log:#15803d;--rec:#2563eb;--ex:#7c3aed;--test:#b45309;
+--risk:rgba(220,38,38,.13);--riskline:#dc2626;--chosen:#16a34a;--base:#ea580c;--rej:#dc2626;--arm:#1d232b;--fov:rgba(37,99,235,.07)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1318;--panel:#171c23;--ink:#e6e9ee;--sub:#97a2b0;--line:#2a313b;
+--grid:#1e242c;--acc:#60a5fa;--ok:#4ade80;--bad:#fb923c;--warn:#fbbf24;--unk:#7b8593;--log:#4ade80;--rec:#60a5fa;--ex:#c4b5fd;--test:#fbbf24;
+--risk:rgba(248,113,113,.14);--riskline:#f87171;--chosen:#4ade80;--base:#fb923c;--rej:#f87171;--arm:#e6e9ee;--fov:rgba(96,165,250,.08)}}
+:root[data-theme="dark"]{--bg:#0f1318;--panel:#171c23;--ink:#e6e9ee;--sub:#97a2b0;--line:#2a313b;--grid:#1e242c;--acc:#60a5fa;--ok:#4ade80;
+--bad:#fb923c;--warn:#fbbf24;--unk:#7b8593;--log:#4ade80;--rec:#60a5fa;--ex:#c4b5fd;--test:#fbbf24;--risk:rgba(248,113,113,.14);
+--riskline:#f87171;--chosen:#4ade80;--base:#fb923c;--rej:#f87171;--arm:#e6e9ee;--fov:rgba(96,165,250,.08)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.45 system-ui,"Malgun Gothic","Apple SD Gothic Neo",sans-serif}
+header{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
+header h1{font-size:16px;margin:0}
+header .meta{color:var(--sub);font-size:12px}
+.legend{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+.b{display:inline-block;padding:0 6px;border-radius:9px;font-size:11px;border:1px solid currentColor;white-space:nowrap}
+.b.log{color:var(--log)}.b.recomputed{color:var(--rec)}.b.example{color:var(--ex)}.b.test{color:var(--test)}.b.unknown{color:var(--unk)}
+.b.ok{color:var(--ok)}.b.bad{color:var(--bad)}.b.warn{color:var(--warn)}
+main{display:grid;grid-template-columns:270px minmax(0,1fr) 360px;gap:10px;padding:10px;min-height:calc(100vh - 52px)}
+@media (max-width:1100px){main{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;min-width:0}
+.panel h2{font-size:13px;margin:0 0 8px;display:flex;gap:6px;align-items:center}
+#list{max-height:calc(100vh - 150px);overflow:auto;padding-right:2px}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:8px}
+.tabs button,.ctl button,select{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:3px 8px;font:inherit;cursor:pointer}
+.tabs button.on{border-color:var(--acc);color:var(--acc)}
+.item{padding:6px 7px;border:1px solid transparent;border-radius:6px;cursor:pointer;margin-bottom:2px}
+.item:hover{background:var(--bg)}.item.on{border-color:var(--acc);background:var(--bg)}
+.item .c{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .s{color:var(--sub);font-size:11px;display:flex;gap:4px;flex-wrap:wrap;align-items:center}
+.views{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:10px}
+@media (max-width:1400px){.views{grid-template-columns:1fr}}
+svg{width:100%;height:auto;display:block}
+svg text{font-family:inherit}
+.ctl{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:6px 0}
+.note{color:var(--sub);font-size:11px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+td,th{border-bottom:1px solid var(--line);padding:3px 4px;text-align:left;vertical-align:top}
+th{color:var(--sub);font-weight:600}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px;overflow:auto;max-height:180px;font-size:11px;margin:4px 0}
+.unk{color:var(--unk)}
+.sec{margin-bottom:10px}
+#timeline{display:flex;gap:4px;overflow-x:auto;padding:4px 0 8px}
+.ev{flex:0 0 auto;max-width:200px;border:1px solid var(--line);border-left:4px solid var(--unk);border-radius:6px;padding:4px 6px;cursor:pointer;background:var(--panel);font-size:11px}
+.ev.observe{border-left-color:var(--acc)}.ev.plan{border-left-color:var(--ex)}.ev.validate{border-left-color:var(--sub)}
+.ev.path{border-left-color:var(--rec)}.ev.exec{border-left-color:var(--ok)}.ev.recover{border-left-color:var(--warn)}.ev.result{border-left-color:var(--ink)}
+.ev.bad{background:color-mix(in srgb,var(--bad) 12%,var(--panel))}.ev.on{outline:2px solid var(--acc)}
+.ev .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#evdetail{min-height:44px;border:1px dashed var(--line);border-radius:6px;padding:6px;font-size:12px}
+.bar{height:10px;background:var(--bg);border:1px solid var(--line);border-radius:5px;overflow:hidden;display:flex}
+.bar span{display:block;height:100%}
+.cand{cursor:pointer}.cand:hover td{background:var(--bg)}.cand.on td{background:color-mix(in srgb,var(--acc) 12%,transparent)}
+</style>
+</head>
+<body>
+<header>
+  <h1>응팔 Digital Twin · Mission Control</h1>
+  <span class="meta" id="gen"></span>
+  <div class="legend">
+    <span class="b log">로그 = 실제 기록</span><span class="b recomputed">재계산 = 개선본 코드로 다시 계산</span>
+    <span class="b example">예시 = 가상</span><span class="b test">시험 = 단위 시험 기록</span><span class="b unknown">미확인 = 기록 없음</span>
+    <button id="theme" title="밝게/어둡게">◐</button>
+  </div>
+</header>
+<main>
+  <section class="panel">
+    <div class="tabs" id="tabs"></div>
+    <div id="list"></div>
+  </section>
+  <section class="panel" id="center">
+    <h2 id="title">-</h2>
+    <div class="views">
+      <div>
+        <div class="note">위에서 본 작업대 (베이스 원점, 위 = +x 앞쪽, 왼쪽 = +y). 단위 mm</div>
+        <svg id="top" viewBox="0 0 600 420" role="img" aria-label="작업대 평면도"></svg>
+      </div>
+      <div>
+        <div class="note">옆에서 본 팔 (FK, 현재 팔 방향의 단면, 가로 = 베이스로부터 거리)</div>
+        <svg id="side" viewBox="0 0 360 300" role="img" aria-label="팔 측면도"></svg>
+        <div class="ctl">
+          <button id="play">▶ 재생</button><button id="step">⏭ 다음 사건</button><button id="reset">⏮ 처음</button>
+          <label>속도 <select id="speed"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option><option value="4">4x</option></select></label>
+        </div>
+        <input type="range" id="scrub" min="0" max="0" value="0" style="width:100%">
+        <div class="note" id="frameinfo">-</div>
+      </div>
+    </div>
+    <h2 style="margin-top:8px">Mission Blackbox <span class="note">사건을 누르면 그 시점으로 이동 · ▶ 는 순서대로 재생 (시각이 없는 사건은 순서만)</span></h2>
+    <div id="timeline"></div>
+    <div id="evdetail" class="note">사건을 고르세요</div>
+  </section>
+  <section class="panel" id="right"></section>
+</main>
+<script>
+const D = /*__TWIN_DATA__*/null;
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const unk = (v, f) => (v === null || v === undefined || v === "") ? '<span class="unk">미확인</span>' : (f ? f(v) : esc(v));
+const badge = (src, txt) => `<span class="b ${src}">${esc(txt || {log:"로그",recomputed:"재계산",example:"예시",test:"시험",unknown:"미확인"}[src] || src)}</span>`;
+const CLS = {"Vita 500":"#f59e0b","battery":"#3b82f6","cube":"#dc2626","defective item":"#a855f7","eraser":"#ec4899","paper cup":"#14b8a6","table tennis ball":"#ca8a04"};
+const base = n => String(n || "").split(":")[0];
+const color = n => CLS[base(n)] || (String(n).startsWith("ambiguous") ? "#8a94a1" : "#64748b");
+const NS = "http://www.w3.org/2000/svg";
+function el(tag, attrs, parent, text){const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(text!=null)e.textContent=text;if(parent)parent.appendChild(e);return e;}
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+const S = {tab:"all", run:null, step:0, cand:null, frames:[], fi:0, playing:false, ev:-1, last:0, acc:0};
+
+// ---------------- list
+const TABS = [["all","전체"],["go","실제 구동"],["fail","실패 · 중단"],["blocked","재계산 차단"],["example","예시"],["tests","충돌 시험"],["summary","검증 요약"]];
+function runStatus(r){
+  if (r.exec) return r.exec.result;
+  if (r.results) return r.results.join(",");
+  return r.plan && r.plan.status ? "plan:" + r.plan.status : "-";
+}
+function filtered(){
+  const rs = D.runs.slice().reverse();
+  if (S.tab === "go") return rs.filter(r => r.go);
+  if (S.tab === "fail") return rs.filter(r => r.exec && r.exec.result !== "ok" || (r.results||[]).some(x => x !== "ok" && x !== "dry"));
+  if (S.tab === "blocked") return rs.filter(r => (r.paths||[]).some(p => p.status === "blocked"));
+  if (S.tab === "example") return D.examples;
+  return rs;
+}
+function renderTabs(){
+  $("#tabs").innerHTML = TABS.map(([k,t]) => `<button data-k="${k}" class="${S.tab===k?"on":""}">${t}</button>`).join("");
+  $("#tabs").querySelectorAll("button").forEach(b => b.onclick = () => {S.tab = b.dataset.k; renderTabs(); renderList();});
+}
+function renderList(){
+  const L = $("#list");
+  if (S.tab === "tests") {L.innerHTML = testsHtml(); return;}
+  if (S.tab === "summary") {L.innerHTML = `<div class="note">오른쪽 패널에 요약을 표시했습니다</div>`; renderSummary(); return;}
+  const rs = filtered();
+  L.innerHTML = rs.length ? rs.map(r => {
+    const st = runStatus(r), bad = /aborted|partial|stopped|실패/.test(st), blk = (r.paths||[]).filter(p => p.status === "blocked").length;
+    return `<div class="item ${S.run && S.run.id===r.id?"on":""}" data-id="${esc(r.id)}"><div class="c">${esc(r.command || "(명령 없음)")}</div>
+      <div class="s">${esc(r.when)} ${r.example?badge("example"):badge("log")} ${r.level?`<span class="b">${esc(r.level)}</span>`:""}
+      <span class="b">${r.go?"구동":"dry"}</span> <span class="b ${st==="ok"?"ok":bad?"bad":""}">${esc(st)}</span>
+      ${blk?`<span class="b recomputed">재계산 차단 ${blk}</span>`:""}</div></div>`;}).join("") : `<div class="note">해당 기록 없음</div>`;
+  L.querySelectorAll(".item").forEach(d => d.onclick = () => selectRun([...D.runs, ...D.examples].find(r => r.id === d.dataset.id)));
+}
+function testsHtml(){
+  if (!D.tests || !D.tests.length) return `<div class="note">충돌 시험 기록 없음</div>`;
+  return `<div class="note" style="margin-bottom:6px">${badge("test")} vlm_final_work 단위 시험이 남긴 경로 선택 기록 (실제 실행 아님)</div>` +
+    D.tests.slice().reverse().map(t => `<div class="item"><div class="c">${esc(t.tag)} — ${esc(t.target)} (${esc((t.target_xy||[]).join(", "))})</div>
+    <div class="s">${esc(t.t)} 선택: ${t.chosen?esc(t.chosen):'<b style="color:var(--bad)">없음 (차단)</b>'} · 계획 ${esc(t.plan_s)} s</div>
+    <div class="s">${(t.candidates||[]).map(c => `<span class="b ${c.ok?"ok":"bad"}" title="${esc(c.why)}">${esc(c.name)}</span>`).join(" ")}</div></div>`).join("");
+}
+
+// ---------------- selection
+function selectRun(r){
+  if (!r) return;
+  S.run = r; S.ev = -1; S.playing = false; $("#play").textContent = "▶ 재생";
+  const firstStep = (r.paths||[]).findIndex(p => p && p.candidates);
+  selectStep(firstStep < 0 ? 0 : firstStep, null);
+  renderList(); renderRight(); renderTimeline();
+  $("#title").innerHTML = `${esc(r.command || "(명령 없음)")} ${r.example?badge("example"):badge("log")}`;
+}
+function pathOf(i){return S.run && S.run.paths ? S.run.paths[i] : null;}
+function selectStep(i, candName){
+  S.step = i; const p = pathOf(i);
+  let c = null;
+  if (p && p.candidates){
+    c = candName ? p.candidates.find(x => x.name === candName) : null;
+    if (!c) c = p.candidates.find(x => x.name === p.chosen) || p.candidates.find(x => x.frames);
+  }
+  S.cand = c; S.frames = c && c.frames ? c.frames : [{p: D.config.look_fk, s: D.config.look, seg: 0, ev: null}];
+  S.fi = 0; $("#scrub").max = S.frames.length - 1; $("#scrub").value = 0;
+  drawTop(); drawSide(); renderRight();
+}
+
+// ---------------- top view
+const TX = y => 300 - y * 1.0, TY = x => 380 - x * 1.0;   // y: -280..280 -> 20..580, x: -30..360
+function drawTop(){
+  const g = $("#top"); g.innerHTML = "";
+  const r = S.run, cfg = D.config, gridc = css("--grid"), sub = css("--sub"), line = css("--line");
+  for (let x = 0; x <= 350; x += 50){el("line",{x1:TX(280),x2:TX(-280),y1:TY(x),y2:TY(x),stroke:gridc},g); el("text",{x:4,y:TY(x)+3,"font-size":9,fill:sub},g,x);}
+  for (let y = -250; y <= 250; y += 50){el("line",{x1:TX(y),x2:TX(y),y1:TY(-30),y2:TY(360),stroke:gridc},g); el("text",{x:TX(y)-8,y:414,"font-size":9,fill:sub},g,y);}
+  const ws = cfg.workspace;
+  el("rect",{x:TX(ws.y[1]),y:TY(ws.x[1]),width:ws.y[1]-ws.y[0],height:ws.x[1]-ws.x[0],fill:"none",stroke:line,"stroke-dasharray":"6 4"},g);
+  el("text",{x:TX(ws.y[1])+4,y:TY(ws.x[1])+12,"font-size":10,fill:sub},g,"IK 작업 영역 (작업대 실제 크기 미확인)");
+  el("circle",{cx:TX(0),cy:TY(0),r:cfg.base_r,fill:"none",stroke:sub,"stroke-dasharray":"3 3"},g);
+  el("text",{x:TX(0)-14,y:TY(0)+4,"font-size":10,fill:sub},g,"베이스");
+  if (r && r.mv && r.mv.polys) for (const [name, poly] of Object.entries(r.mv.polys)){
+    el("polygon",{points:poly.map(p => TX(p[1])+","+TY(p[0])).join(" "),fill:css("--fov"),stroke:css("--acc"),"stroke-opacity":.35},g);
+    const c = poly.reduce((a,p) => [a[0]+p[0]/poly.length, a[1]+p[1]/poly.length], [0,0]);
+    el("text",{x:TX(c[1])-18,y:TY(c[0]),"font-size":9,fill:css("--acc"),"fill-opacity":.7},g,name+" 시야");
+  }
+  for (const [name, xy] of Object.entries(cfg.boxes)){
+    const wall = cfg.box_wall && cfg.box_wall[name];
+    if (wall) el("rect",{x:TX(wall.cy+wall.hy),y:TY(wall.cx+wall.hx),width:2*wall.hy,height:2*wall.hx,fill:"none",stroke:sub},g);
+    else el("rect",{x:TX(xy[1]+40),y:TY(xy[0]+40),width:80,height:80,fill:"none",stroke:sub,"stroke-dasharray":"2 4"},g);
+    el("circle",{cx:TX(xy[1]),cy:TY(xy[0]),r:4,fill:sub},g);
+    el("text",{x:TX(xy[1]),y:TY(xy[0])+54,"font-size":10,fill:sub,"text-anchor":"middle"},g,(name==="left"?"왼쪽":"오른쪽")+" 박스");
+    el("text",{x:TX(xy[1]),y:TY(xy[0])+66,"font-size":9,fill:sub,"text-anchor":"middle"},g,"놓는 점 · 크기 미확인");
+  }
+  if (!r) return;
+  const p = pathOf(S.step);
+  if (p && p.obstacles) for (const o of p.obstacles){
+    el("circle",{cx:TX(o.y),cy:TY(o.x),r:o.r + p.need_mm,fill:css("--risk"),stroke:css("--riskline"),"stroke-dasharray":"3 3","stroke-opacity":.6},g)
+      .appendChild(Object.assign(document.createElementNS(NS,"title"),{textContent:`위험 영역: ${o.label} 반경 ${o.r} + 여유 ${p.need_mm} mm (ARM_R + COORD_ERR, 조정값)`}));
+  }
+  for (const o of r.objects){
+    const c = el("circle",{cx:TX(o.y),cy:TY(o.x),r:Math.max(5,o.r),fill:color(o.name),"fill-opacity":.35,stroke:color(o.name),"stroke-width":2,
+      "stroke-dasharray":(o.graspable===false||o.block)?"4 3":""},g);
+    c.appendChild(Object.assign(document.createElementNS(NS,"title"),{textContent:
+      `id ${o.id} ${o.name}\n좌표 (${o.x}, ${o.y}) mm · 신뢰도 ${o.conf ?? "미확인"}\n관측: ${(o.seen_in||["미확인"]).join(", ")}\n크기: ${o.size_src}`+(o.block?`\n차단: ${o.block}`:"")}));
+    el("text",{x:TX(o.y)+o.r+3,y:TY(o.x)-2,"font-size":10,fill:css("--ink")},g,`${o.id}:${base(o.name)}${o.name.includes(":")?"("+o.name.split(":")[1]+")":""}`);
+    el("text",{x:TX(o.y)+o.r+3,y:TY(o.x)+9,"font-size":9,fill:sub},g,o.conf!=null?`conf ${(+o.conf).toFixed(2)}`:"conf 미확인");
+  }
+  const tasks = r.exec && r.exec.tasks || [];
+  tasks.forEach(t => { if (t.xy && t.plan_xy && (Math.abs(t.xy[0]-t.plan_xy[0])>1 || Math.abs(t.xy[1]-t.plan_xy[1])>1)){
+    el("line",{x1:TX(t.plan_xy[1]),y1:TY(t.plan_xy[0]),x2:TX(t.xy[1]),y2:TY(t.xy[0]),stroke:css("--warn"),"marker-end":""},g);
+    el("text",{x:TX(t.xy[1])+4,y:TY(t.xy[0])+14,"font-size":9,fill:css("--warn")},g,"재검출 위치");}});
+  if (p && p.candidates){
+    for (const c of p.candidates){
+      const pts = c.frames ? c.frames.map(f => f.p[3]) : c.tcp;
+      if (!pts) continue;
+      const on = S.cand && c.name === S.cand.name, isBase = c.name === "기존 경로";
+      const col = c.ok ? css("--chosen") : isBase ? css("--base") : css("--rej");
+      el("polyline",{points:pts.map(q => TX(q[1])+","+TY(q[0])).join(" "),fill:"none",stroke:col,"stroke-width":on?3:1.2,
+        "stroke-dasharray":c.ok?"":isBase?"6 3":"2 3","stroke-opacity":on?1:.55},g);
+      if (c.hit_xy && c.frames){
+        const hf = c.frames.filter(f => f.seg === c.hit_seg); const f = hf.length ? hf[Math.min(hf.length-1, Math.round((c.hit_pct||50)/100*(hf.length-1)))] : null;
+        if (f){const q=f.p[3]; el("text",{x:TX(q[1])-5,y:TY(q[0])+5,"font-size":14,fill:css("--rej"),"font-weight":700},g,"✕");}
+      }
+    }
+  }
+  drawArmTop(g);
+}
+function drawArmTop(g){
+  g = g || $("#top"); const old = g.querySelector("#armtop"); if (old) old.remove();
+  const f = S.frames[S.fi]; if (!f) return;
+  const grp = el("g",{id:"armtop"},g), P = [[0,0,0], ...f.p.slice(0,4)];
+  el("polyline",{points:P.map(q => TX(q[1])+","+TY(q[0])).join(" "),fill:"none",stroke:css("--arm"),"stroke-width":4,"stroke-linecap":"round","stroke-opacity":.8},grp);
+  P.forEach(q => el("circle",{cx:TX(q[1]),cy:TY(q[0]),r:3,fill:css("--panel"),stroke:css("--arm")},grp));
+  el("circle",{cx:TX(f.p[4][1]),cy:TY(f.p[4][0]),r:3,fill:css("--acc")},grp);
+}
+
+// ---------------- side view
+const SX = r => 30 + r * 0.95, SY = z => 270 - z * 0.85;
+function drawSide(){
+  const g = $("#side"); g.innerHTML = ""; const sub = css("--sub"), gridc = css("--grid");
+  for (let z = 0; z <= 300; z += 50){el("line",{x1:SX(-20),x2:SX(340),y1:SY(z),y2:SY(z),stroke:gridc},g); el("text",{x:2,y:SY(z)+3,"font-size":9,fill:sub},g,z);}
+  for (let r = 0; r <= 300; r += 50) el("text",{x:SX(r)-6,y:292,"font-size":9,fill:sub},g,r);
+  el("line",{x1:SX(-20),x2:SX(340),y1:SY(0),y2:SY(0),stroke:sub,"stroke-width":2},g);
+  el("text",{x:SX(250),y:SY(0)+12,"font-size":9,fill:sub},g,"작업대 z=0");
+  const f = S.frames[S.fi]; if (!f) return;
+  const az = Math.atan2(f.p[3][1], f.p[3][0]);
+  const p = pathOf(S.step);
+  const obs = p && p.obstacles ? p.obstacles : (S.run ? S.run.objects.map(o => ({label:o.name,x:o.x,y:o.y,r:o.r,h:o.hh})) : []);
+  for (const o of obs){
+    const oa = Math.atan2(o.y, o.x); let d = Math.abs(oa - az); if (d > Math.PI) d = 2*Math.PI - d;
+    const rr = Math.hypot(o.x, o.y), lat = Math.abs(Math.sin(d) * rr);
+    if (Math.cos(d) < 0 || lat > o.r + 60) continue;
+    el("rect",{x:SX(rr-o.r),y:SY(o.h),width:o.r*2*0.95,height:o.h*0.85,fill:color(o.label),"fill-opacity":.25+.4*Math.max(0,1-lat/(o.r+60)),stroke:color(o.label)},g);
+    el("text",{x:SX(rr-o.r),y:SY(o.h)-3,"font-size":9,fill:sub},g,`${base(o.label)} (옆 ${lat.toFixed(0)} mm)`);
+  }
+  const look = D.config.look_fk, rad = q => Math.hypot(q[0], q[1]);
+  el("polyline",{points:[[0,0,0],...look.slice(0,4)].map(q => SX(rad(q))+","+SY(q[2])).join(" "),fill:"none",stroke:sub,"stroke-dasharray":"3 3"},g);
+  const P = [[0,0,0], ...f.p.slice(0,4)];
+  el("polyline",{points:P.map(q => SX(rad(q))+","+SY(q[2])).join(" "),fill:"none",stroke:css("--arm"),"stroke-width":5,"stroke-linecap":"round"},g);
+  P.forEach(q => el("circle",{cx:SX(rad(q)),cy:SY(q[2]),r:3.5,fill:css("--panel"),stroke:css("--arm"),"stroke-width":1.5},g));
+  el("circle",{cx:SX(rad(f.p[4])),cy:SY(f.p[4][2]),r:4,fill:css("--acc")},g);
+  el("text",{x:SX(rad(f.p[4]))+6,y:SY(f.p[4][2]),"font-size":9,fill:css("--acc")},g,"카메라");
+  $("#frameinfo").innerHTML = `${S.cand?`${esc(S.cand.name)} ${S.cand.ok?badge("recomputed","재계산 · 안전"):badge("recomputed","재계산 · 위험")}`:'LOOK 자세 (계산 FK)'} · 프레임 ${S.fi+1}/${S.frames.length}
+    · 서보 [${f.s.map(v => v.toFixed(0)).join(", ")}] · 끝점 (${f.p[3].map(v => v.toFixed(0)).join(", ")}) mm ${f.ev?"· "+esc(f.ev):""}
+    <br><span class="unk">팔 자세는 계획 서보값의 FK (실측 서보 읽기 아님, 서보 내부 보간 궤적 미검증)</span>`;
+}
+
+// ---------------- right panel
+function renderRight(){
+  const r = S.run, R = $("#right");
+  if (!r){R.innerHTML = `<div class="note">왼쪽에서 실행 기록을 고르세요</div>`; return;}
+  const src = r.example ? "example" : "log";
+  const steps = (r.plan && r.plan.steps) || [], tasks = (r.exec && r.exec.tasks) || [];
+  const obsT = r.mv && r.mv.t_total, lat = r.latency_s, lim = D.config.job_limit_s || 180;
+  const known = (obsT||0) + (lat||0);
+  let h = `<div class="sec"><h2>명령 ${badge(src)}</h2><div style="font-size:15px;font-weight:600">${esc(r.command || "(없음)")}</div>
+    <div class="note">${esc(r.when)} · ${esc(r.src)} · 수준 ${unk(r.level)} · ${r.go?"실제 구동":"Dry-run"} · 계획기 ${unk(r.model)}</div></div>
+    <div class="sec"><h2>경과 시간 (180 s 기준)</h2>
+    <div class="bar"><span style="width:${Math.min(100,(obsT||0)/lim*100)}%;background:var(--acc)"></span><span style="width:${Math.min(100,(lat||0)/lim*100)}%;background:var(--ex)"></span></div>
+    <div class="note">관측 ${unk(obsT, v => v.toFixed(1)+" s")} · 계획 ${unk(lat, v => v.toFixed(2)+" s")} · 실행 <span class="unk">미확인 (로그에 실행 시간 없음)</span> · 기록된 합 ${known.toFixed(1)} s / ${lim} s</div></div>
+    <div class="sec"><h2>JSON 계획 ${badge(src)}</h2><pre>${esc(JSON.stringify(r.plan, null, 1))}</pre></div>
+    <div class="sec"><h2>검증</h2>
+    <div>당시 ${badge(src)} ${r.errors.length?`<span class="b bad">거부</span> ${esc(r.errors.join("; "))}`:'<span class="b ok">통과</span>'}</div>
+    <div>개선 검증기 재검사 ${badge("recomputed")} ${r.revalidate==null?'<span class="unk">해당 없음</span>':r.revalidate.length?`<span class="b bad">거부</span> ${esc(r.revalidate.join("; "))}`:'<span class="b ok">통과</span>'}</div></div>
+    <div class="sec"><h2>물체별 작업 상태</h2><table><tr><th>단계</th><th>대상 → 박스</th><th>실행 ${badge(src)}</th><th>경로 ${badge("recomputed")}</th></tr>`;
+  steps.forEach((st, i) => {
+    const o = r.objects.find(x => x.id === st.object_id), t = tasks[i], p = (r.paths||[])[i];
+    h += `<tr class="cand ${i===S.step?"on":""}" data-step="${i}"><td>${i+1}</td><td>${esc(o?o.name:"id "+st.object_id)} → ${esc(st.action==="hold"?"들고 정지":st.box)}</td>
+      <td>${t?`<span class="b ${t.state==="완료"?"ok":/실패|중단|차단|정지/.test(t.state)?"bad":""}">${esc(t.state)}</span> <span class="note">${esc(t.detail||"")}</span>`:'<span class="unk">미확인</span>'}</td>
+      <td>${p?(p.status==="ok"?`<span class="b ok">${esc(p.chosen)}</span>`:p.status==="blocked"?'<span class="b bad">차단</span>':`<span class="b warn">${esc(p.status)}</span>`):'<span class="unk">계산 안 함</span>'}</td></tr>`;
+  });
+  h += `</table></div>`;
+  const p = pathOf(S.step);
+  if (p && p.candidates){
+    h += `<div class="sec"><h2>경로 후보 — 단계 ${S.step+1} ${badge("recomputed")}</h2>
+      <div class="note">여유 ${p.need_mm} mm (ARM_R ${D.config.ARM_R} + 좌표 오차 ${D.config.COORD_ERR_MM}, 미실측 조정값) · 쥔 물체 간격 ${p.held_need_mm} mm · 계획 ${p.plan_s} s · 박스 벽 ${D.config.box_wall?"검사":"치수 미확인 → 검사 생략"}</div>
+      <table><tr><th>후보</th><th>판정</th><th>사유 · 여유</th></tr>` +
+      p.candidates.map(c => `<tr class="cand ${S.cand&&S.cand.name===c.name?"on":""}" data-cand="${esc(c.name)}"><td>${esc(c.name)}${c.name===p.chosen?" ★":""}</td>
+        <td>${c.ok===true?'<span class="b ok">안전</span>':c.ok===false?`<span class="b bad">${esc(c.stage||"거부")}</span>`:'<span class="b unknown">미평가</span>'}</td>
+        <td class="note">${esc(c.why||"")}${c.margin!=null?` 최소 여유 ${c.margin} mm`:""}</td></tr>`).join("") + `</table>
+      <div class="note">주의: 운영본은 충돌 검사 없이 '기존 경로' 만 썼다. 이 표는 같은 장면 좌표로 개선본 판정을 다시 계산한 것이며 당시 실제 궤적이 아니다.</div></div>`;
+  } else if (p) h += `<div class="sec"><h2>경로 — 단계 ${S.step+1}</h2><div class="note">${esc(p.status)}: ${esc(p.why||"")}</div></div>`;
+  h += `<div class="sec"><h2>검출 물체 ${badge(src)}</h2><table><tr><th>id</th><th>클래스</th><th>신뢰도</th><th>x, y (mm)</th><th>관측</th></tr>` +
+    r.objects.map(o => `<tr><td>${o.id}</td><td><span style="color:${color(o.name)}">●</span> ${esc(o.name)}${o.block?`<div class="note">${esc(o.block)}</div>`:""}</td>
+      <td>${unk(o.conf, v => (+v).toFixed(2))}</td><td>${o.x.toFixed(0)}, ${o.y.toFixed(0)}</td><td class="note">${unk(o.seen_in && o.seen_in.join(", "))}</td></tr>`).join("") + `</table></div>`;
+  R.innerHTML = h;
+  R.querySelectorAll("tr[data-step]").forEach(t => t.onclick = () => selectStep(+t.dataset.step, null));
+  R.querySelectorAll("tr[data-cand]").forEach(t => t.onclick = () => selectStep(S.step, t.dataset.cand));
+}
+
+// ---------------- summary
+function renderSummary(){
+  S.run = null; $("#title").textContent = "검증 요약"; $("#top").innerHTML = ""; $("#side").innerHTML = ""; $("#timeline").innerHTML = "";
+  el("text",{x:20,y:40,"font-size":13,fill:css("--sub")},$("#top"),"요약 탭은 오른쪽 표만 표시합니다. 다른 탭에서 실행 기록을 고르면 작업대 · 팔 그림이 나옵니다.");
+  $("#evdetail").textContent = "";
+  const pair = {}; let n = 0;
+  for (const r of D.runs){ const ts = r.exec && r.exec.tasks || [];
+    (r.paths||[]).forEach((p, i) => { const t = ts[i]; if (!t || !r.go) return; n++;
+      const k = (t.state === "완료" ? "실제 완료" : "실제 " + t.state) + " / 재계산 " + (p.status === "ok" ? "허용" : p.status === "blocked" ? "차단" : p.status);
+      pair[k] = (pair[k]||0) + 1; }); }
+  let h = `<div class="sec"><h2>실제 구동 단계 vs 개선본 재계산 ${badge("log")} ${badge("recomputed")}</h2>
+    <div class="note">실제로 구동된 단계 ${n}개를 개선본 충돌 판정으로 다시 계산. '실제 완료 / 재계산 차단' 은 개선본이 막았을 성공 작업 (과잉 차단 후보).</div>
+    <table>${Object.entries(pair).sort((a,b) => b[1]-a[1]).map(([k,v]) => `<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join("") || "<tr><td class='unk'>해당 단계 없음</td></tr>"}</table></div>`;
+  if (D.sim){
+    const A = D.sim.aggregate;
+    h += `<div class="sec"><h2>가상 장면 ${D.sim.n}개 (시드 ${D.sim.seed}) ${badge("example","가상 장면")}</h2><table><tr><th>설정</th><th>작업 가능</th><th>위험 승인</th><th>과잉 차단</th><th>대체 경로</th></tr>` +
+      Object.entries(A).map(([k,g]) => `<tr><td>${esc(k)}</td><td>${(100*g.completed/g.scenes).toFixed(1)}%</td><td>${(100*g.unsafe_approved/g.scenes).toFixed(1)}%</td>
+        <td>${(100*g.over_block/g.scenes).toFixed(1)}%</td><td>${g.alt_found}</td></tr>`).join("") +
+      `</table><div class="note" style="word-break:break-all">가상 정답 가정: ${esc(JSON.stringify(D.sim.assumptions))} — 실측 아님</div></div>`;
+  }
+  h += `<div class="sec"><h2>현재 충돌 설정</h2><pre>${esc(JSON.stringify({ARM_R:D.config.ARM_R,COORD_ERR_MM:D.config.COORD_ERR_MM,HELD_GAP_MM:D.config.HELD_GAP_MM,box_wall:D.config.box_wall||"치수 미확인"},null,1))}</pre></div>`;
+  $("#right").innerHTML = h;
+}
+
+// ---------------- timeline / blackbox
+function renderTimeline(){
+  const r = S.run, T = $("#timeline");
+  if (!r){T.innerHTML = ""; return;}
+  T.innerHTML = r.events.map((e, i) => `<div class="ev ${e.kind} ${e.ok===false?"bad":""} ${i===S.ev?"on":""}" data-i="${i}">
+    <div class="t">${esc(e.title)}</div><div class="note">${e.t!=null?"+"+e.t.toFixed(1)+" s":"시각 미기록"} ${badge(e.src)}</div></div>`).join("");
+  T.querySelectorAll(".ev").forEach(d => d.onclick = () => gotoEvent(+d.dataset.i));
+}
+function gotoEvent(i){
+  const r = S.run; if (!r || i < 0 || i >= r.events.length) return;
+  S.ev = i; const e = r.events[i];
+  if (e.step != null && e.step !== S.step) selectStep(e.step, null);
+  else if (e.step == null && e.kind !== "result") {S.fi = 0; drawArmTop(); drawSide();}
+  if (e.kind === "path" || e.kind === "exec") {S.fi = 0; S.acc = 0;}
+  renderTimeline();
+  const ex = $("#timeline").querySelector(`.ev[data-i="${i}"]`); if (ex) ex.scrollIntoView({block:"nearest",inline:"center"});
+  $("#evdetail").innerHTML = `<b>${esc(e.title)}</b> ${badge(e.src)} ${e.ok===false?'<span class="b bad">실패/거부</span>':e.ok?'<span class="b ok">정상</span>':""}
+    ${e.fail?` <span class="b bad">실패 원인: ${esc(e.fail)}</span> <span class="note">(문구 기준 자동 분류)</span>`:""}
+    <div>${esc(e.text)}</div>${e.kind==="recover"?'<div class="note">복구 과정: 같은 물체를 다시 시도</div>':""}
+    ${e.plan_xy&&e.xy?`<div class="note">계획 좌표 (${e.plan_xy.map(v=>(+v).toFixed(0)).join(", ")}) → 재검출 (${e.xy.join(", ")})</div>`:""}`;
+}
+function tick(){
+  const ts = Date.now();
+  const dt = S.last ? (ts - S.last) / 1000 : 0; S.last = ts;
+  if (S.playing && S.run){
+    const sp = +$("#speed").value, e = S.run.events[S.ev];
+    const animate = e && (e.kind === "path" || e.kind === "exec") && S.frames.length > 1;
+    if (animate){
+      S.acc += dt * sp * 12;
+      while (S.acc >= 1 && S.fi < S.frames.length - 1){S.fi++; S.acc -= 1;}
+      $("#scrub").value = S.fi; drawArmTop(); drawSide();
+      if (S.fi >= S.frames.length - 1){S.acc = 0; S.hold = (S.hold||0) + dt*sp; if (S.hold > 0.8){S.hold = 0; next();}}
+    } else {S.hold = (S.hold||0) + dt * sp; if (S.hold > 1.4){S.hold = 0; next();}}
+  }
+}
+function next(){
+  if (!S.run) return;
+  if (S.ev >= S.run.events.length - 1){S.playing = false; $("#play").textContent = "▶ 재생"; return;}
+  gotoEvent(S.ev + 1);
+}
+$("#play").onclick = () => {if (!S.run) return; S.playing = !S.playing; $("#play").textContent = S.playing ? "⏸ 멈춤" : "▶ 재생"; if (S.playing && S.ev < 0) gotoEvent(0);};
+$("#step").onclick = () => next();
+$("#reset").onclick = () => {S.playing = false; $("#play").textContent = "▶ 재생"; gotoEvent(0);};
+$("#scrub").oninput = e => {S.fi = +e.target.value; drawArmTop(); drawSide();};
+$("#theme").onclick = () => {const d = document.documentElement; const dark = d.dataset.theme ? d.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  d.dataset.theme = dark ? "light" : "dark"; if (S.run){drawTop(); drawSide();}};
+
+// ---------------- start
+if (!D){document.body.innerHTML = "<p style='padding:20px'>데이터가 없습니다. Jetson 에서 twin_export.py 로 만든 HTML 을 여세요.</p>";}
+else {
+  $("#gen").textContent = `생성 ${D.generated} · 실행 기록 ${D.runs.length}회 · 내보내기 ${D.export_s} s`;
+  // 주소로 바로 열기: #tab=summary | #run=<id 또는 example-1>&step=0&cand=<이름>&ev=3&frame=10
+  const H = Object.fromEntries(location.hash.slice(1).split("&").filter(Boolean).map(kv => kv.split("=").map(decodeURIComponent)));
+  if (H.tab) S.tab = H.tab;
+  renderTabs(); renderList();
+  const first = (H.run && [...D.runs, ...D.examples].find(r => r.id === H.run)) ||
+    D.runs.slice().reverse().find(r => r.exec && (r.paths||[]).length) || D.runs[D.runs.length-1] || D.examples[0];
+  if (S.tab !== "summary") {
+    selectRun(first);
+    if (H.ev) gotoEvent(+H.ev);
+    if (H.step || H.cand) selectStep(H.step ? +H.step : S.step, H.cand || null);
+    if (H.frame) {S.fi = Math.min(+H.frame, S.frames.length - 1); $("#scrub").value = S.fi; drawArmTop(); drawSide();}
+    if (H.play) {if (S.ev < 0) gotoEvent(0); S.playing = true; $("#play").textContent = "⏸ 멈춤";}   // 발표용 자동 재생
+  }
+  setInterval(tick, 40);   // 타이머 재생 (백그라운드 탭 · 화면 없는 환경에서도 진행)
+}
+</script>
+</body>
+</html>

@@ -10,6 +10,8 @@
 |---|---|---|
 | `USB-Camera/custom/` | 촬영 · 라벨링 준비 · TensorRT 검출 웹 | `capture_web.py` (클래스별 촬영), `make_cvat_split.py` (8:1:1 분할), `trt_yolo.py` (TensorRT 추론), `detect_web.py` (실시간 검출 웹, :8081), `LABELING_GUIDE.md`, `models/` (ONNX, 클래스 yaml, 엔진 빌드 기록) |
 | `vlm/` | DOFBOT 제어 · 캘리브레이션 · 집기/놓기 · 자연어(VLM) 명령 실행 | `dofbot_arm.py` (안전 계층), `dofbot_kin.py` (FK/IK), `calib_homography.py` + `H.npy` (픽셀 -> 베이스 mm), `homography_move.py` (검출 -> 집기 · 분류), `vision.py` (검출기 공통), `run_command.py` (자연어 명령 실행기), `validator.py` (계획 검증), `hold_confirm.py` (들어서 멈춤 + y/n 확인 · 재시도), `capture_web.py` (팔 5시점 촬영, :8090) |
+| `vlm_final_work/` | 대회 개선본 (운영본 `vlm/` 과 별도, 배포 전 작업본) | `validator.py` (순서 · 수량 · 위험 · 파지 불가 검증), `robot_executor.py` (L5 실패 구분 · 180 s 예산 · `PATH_MODE` legacy = 운영 검증 경로 / guard = 충돌 회피 연구용), `exec_config.json`, `model_config.json` (v9/v10/v11 선택, `VLM_MODEL=v11`), `deploy_final.sh` / `rollback_final.sh`, `HANDOVER.md` · `TEST_REPORT.md` · `CHANGELOG.md`, `models_v10/` · `models_v11/` (ONNX · 클래스 yaml), `tools/fps_bench.py` (v9/v11 비교) |
+| `vlm_twin/` | Digital Twin & Mission Control (연구용) | `twin_export.py` (실행 로그 -> 관제 페이지 HTML, FK · 경로 재계산), `mission_control.template.html` (SVG), `README_TWIN.md` |
 | `brain/` | 노트북에서 도는 VLM 계획 서버 (Ollama `gemma3:4b`, 선택: Claude API) | `planner_server.py`, `system_prompt.txt` |
 
 ## 클래스 (현재 모델 `yolo11n_set_v7b`)

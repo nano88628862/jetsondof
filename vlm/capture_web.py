@@ -38,7 +38,9 @@ import pose_move as PM                     # 자세 이동: 경로 검사 · 실
 import roi_filter as RF                    # P4 작업 영역 (run_command 와 같은 판정)
 
 MOVABLE = ("look", "look_left", "look_right")   # 웹에서 승인 후 이동할 수 있는 관측 자세
-MOVE_PLAN_TTL = 60                              # 보여 준 이동 계획의 유효 시간 (초)
+MOVE_PLAN_TTL = 60
+BASE_VIEWS = {110.0: "BASE_LEFT", 90.0: "LOOK", 70.0: "BASE_RIGHT"}   # multi_view.VIEWS 와 같은 베이스 회전 관측 (서보 1 만)
+BASE_MS_PER_DEG = 25                            # 베이스 회전 속도 (도당 ms, 최소 600 ms)                              # 보여 준 이동 계획의 유효 시간 (초)
 POSE_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "log", "pose_move.log")
 
 V = AC.V
@@ -199,7 +201,7 @@ small{color:var(--dim)}
 #hdr b{font-size:15px}.tab{padding:6px 12px}.tab.on{background:var(--acc);border-color:var(--acc)}
 #rawview{display:flex;flex-direction:column;height:calc(100vh - 44px);overflow:hidden}
 #rtop{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:6px 12px;border-bottom:1px solid var(--line);font-size:13px}
-.mode{padding:6px 14px;font-weight:bold}.mode.on{background:#1c5a2a;border-color:#3c3}
+.mode{padding:6px 14px;font-weight:bold}.bb{padding:6px 10px}#rbase{display:inline-flex;gap:4px;align-items:center}.mode.on{background:#1c5a2a;border-color:#3c3}
 .badge{padding:3px 8px;border-radius:4px;background:#222;border:1px solid #444}.badge.ok{border-color:#3c3;color:#7f7}.badge.bad{border-color:#e44;color:#f88}
 #rgrid{flex:1;display:flex;gap:10px;padding:8px 10px;min-height:0}
 #vbox{height:100%;aspect-ratio:4/3;max-width:64vw;background:#000;border-radius:6px;display:flex;align-items:center;justify-content:center;flex:none}
@@ -234,6 +236,7 @@ small{color:var(--dim)}
   <span>관측 자세</span><span id="rmodes"><button class="mode on" data-m="look">LOOK</button></span>
   <span>실제 자세 <span id="rpose" class="badge">-</span></span>
   <button id="rmove" style="display:none"></button><span id="rmvst"></span>
+  <span id="rbase" style="display:none">베이스 <button class="bb" data-s="110">&#9664; BASE_LEFT 110</button><button class="bb" data-d="5">&#9664; 5&#176;</button><button class="bb" data-s="90">LOOK 90</button><button class="bb" data-d="-5">5&#176; &#9654;</button><button class="bb" data-s="70">BASE_RIGHT 70 &#9654;</button><span id="rbs1" class="badge">서보1 -</span></span>
   <span id="rres" class="badge">-</span><span id="rfps" class="badge">-</span>
   <button id="rtgtbtn">촬영 수량 <span id="rcnt">-</span></button>
   <button id="roibtn">작업 영역 (ROI)</button><span id="rroi" class="badge">ROI -</span>
@@ -390,6 +393,11 @@ $('#rmove').onclick=async()=>{const t=moveTarget();if(!t)return;$('#rmove').disa
   (r.via_look?'\n\n※ LEFT ↔ RIGHT 는 LOOK 을 거칩니다. LOOK 도착 후 다시 승인 받습니다.':'');
  $('#mvok').checked=false;$('#mvgo').disabled=true;$('#mvdlg').style.display='flex'};
 $('#mvok').onchange=()=>{$('#mvgo').disabled=!$('#mvok').checked};
+let BMOV=false;/* 베이스 회전: 누르면 바로 서보 1 만 회전 (승인 · 경로 검사 없음) */
+$('#rbase').addEventListener('click',async e=>{const b=e.target.closest('.bb');if(!b||BMOV)return;BMOV=true;
+ document.querySelectorAll('.bb').forEach(x=>x.disabled=true);const q=b.dataset.s!=null?{s1:+b.dataset.s}:{delta:+b.dataset.d};let r;
+ try{r=await api('/api/base_rotate',q)}finally{BMOV=false;document.querySelectorAll('.bb').forEach(x=>x.disabled=false)}
+ if(r.error)toast('베이스 회전 안 됨: '+r.error,false);else toast(r.text,true);rawInit()});
 function mvClose(){$('#mvdlg').style.display='none';MVTOKEN=null}
 $('#mvno').onclick=()=>{if(MVTOKEN)api('/api/pose_cancel',{token:MVTOKEN});mvClose();toast('이동 취소 (모터 명령 없음)',true)};
 $('#mvgo').onclick=async()=>{if(!$('#mvok').checked||!MVTOKEN)return;const tk=MVTOKEN;$('#mvdlg').style.display='none';MVTOKEN=null;
@@ -430,7 +438,9 @@ async function rawInit(){const r=await api('/api/raw_state');if(r.error)return;c
  $('#rawsave').disabled=SAVING||MOVING||r.moving;
  const ps=r.pose_state,P=$('#rpose');
  if(!ps){P.textContent='읽는 중';P.className='badge'}else{P.textContent=ps.text+(ps.age!=null?' ('+ps.age+'초 전)':'');
-  P.className='badge '+(ps.match===MODE?'ok':'bad')}
+  P.className='badge '+(ps.match===MODE||(MODE==='look'&&ps.look_base)?'ok':'bad')}
+ $('#rbase').style.display=r.allow_move?'inline-flex':'none';
+ {const a0=ps&&ps.angles?ps.angles[0]:null;$('#rbs1').textContent='서보1 '+(a0!=null?Math.round(a0):'-')}
  $('#rres').textContent='카메라 '+r.resolution;$('#rfps').textContent='화면 '+r.fps+' FPS';
  $('#rdry').textContent=r.dry?'--dry (모터 명령 없음)':(r.allow_move?'자세 이동 모드 (이동마다 승인)':'모터 사용 모드 (웹 자세 이동 없음)');
  $('#rdry').className='badge '+(r.dry?'ok':'bad');
@@ -713,6 +723,25 @@ class App(object):
                 self.move_done.clear()
                 self.busy = True
             if not self.move_done.wait(5.0 if p == "/api/pose_plan" else 30.0):
+                return js(dict(error="시간 초과 (터미널 로그 확인)"), 504)
+            r = self.move_result
+            return js(r, 400 if r.get("error") else 200)
+        if method == "POST" and p == "/api/base_rotate":
+            d = json.loads(body.decode("utf-8") or "{}")
+            if not self.allow_move:
+                return js(dict(error="베이스 회전은 --allow-pose-move 실행에서만"), 403)
+            try:
+                q = dict(s1=float(d["s1"])) if d.get("s1") is not None else dict(delta=float(d.get("delta") or 0))
+            except (TypeError, ValueError):
+                return js(dict(error="각도 값이 잘못됨"), 400)
+            with self.lock:
+                if self.busy or self.req is not None or self.moving:
+                    return js(dict(error="촬영 · 저장 · 이동 중"), 409)
+                self.req = dict(type="base_rotate", **q)
+                self.moving = True
+                self.move_done.clear()
+                self.busy = True
+            if not self.move_done.wait(15.0):
                 return js(dict(error="시간 초과 (터미널 로그 확인)"), 504)
             r = self.move_result
             return js(r, 400 if r.get("error") else 200)
@@ -1188,8 +1217,7 @@ def pose_poller(app, interval=2.0):
             if other:
                 app.pose_state = dict(match=None, text="팔 제어 프로그램 실행 중 - 읽기 쉼", t=time.time())
                 continue
-            c = OP.classify(app.pose_reader.read(), OP.load_poses(), app.pose_tol)
-            app.pose_state = dict(match=c["match"], text=c["text"], angles=c["angles"], t=time.time())
+            set_pose_state(app, app.pose_reader.read())
         except Exception as e:
             app.pose_state = dict(match=None, text="자세 읽기 오류: %s" % e, t=time.time())
 
@@ -1267,6 +1295,54 @@ def pose_log(msg):
             f.write(line + "\n")
     except (IOError, OSError) as e:
         print("[주의] pose_move.log 기록 실패: %s" % e)
+
+
+def base_look(angles, tol):
+    """서보 2~5 가 LOOK 과 tol 이내 (LOOK 팔 모양) 이면 베이스 정보 dict, 아니면 None"""
+    look = OP.read_first_look()
+    if not angles or look is None or any(v is None for v in angles[:5]):
+        return None
+    if max(abs(a - b) for a, b in zip(angles[1:5], look[1:5])) > tol:
+        return None
+    s1 = float(angles[0])
+    near = min(BASE_VIEWS, key=lambda k: abs(k - s1))
+    view = BASE_VIEWS[near] if abs(near - s1) <= tol else "BASE_%d" % int(round(s1))
+    return dict(s1=round(s1, 1), view=view, offset_deg=round(s1 - look[0], 1), rotated=abs(s1 - look[0]) > tol)
+
+
+def set_pose_state(app, angles):
+    """자세 판정 + 베이스 회전 LOOK (서보 1 만 다름) 표시"""
+    c = OP.classify(angles, OP.load_poses(), app.pose_tol)
+    st = dict(match=c["match"], text=c["text"], angles=c["angles"], t=time.time())
+    b = base_look(angles, app.pose_tol) if c["ok_read"] else None
+    if b and b["rotated"] and c["match"] is None:
+        st.update(look_base=True, base=b, text="LOOK 팔 모양 + 베이스 %s (서보1 %.0f)" % (b["view"], b["s1"]))
+    app.pose_state = st
+
+
+def base_rotate_exec(app, req):
+    """베이스 회전: 서보 1 만 바꾸고 서보 2~5 는 지금 값 유지 (dofbot_arm 안전 계층 = 서보 범위만). 승인 · 경로 검사 없음"""
+    if app.pose_reader is None or app.pose_reader.dev is None:
+        return dict(error="서보 읽기 불가")
+    other = TW.motor_process_running()
+    if other:
+        return dict(error="다른 팔 제어 프로그램 실행 중: %s" % other)
+    cur = app.pose_reader.read()
+    if cur is None or any(v is None for v in cur):
+        return dict(error="서보 읽기 실패: %s" % cur)
+    clamp = [min(max(v, lo), hi) for v, (lo, hi) in zip(cur, OP.CMD_RANGE)]
+    s1 = float(req["s1"]) if req.get("s1") is not None else clamp[0] + float(req.get("delta") or 0)
+    s1 = min(max(s1, 0.0), 180.0)
+    target = [s1] + clamp[1:5]
+    ms = int(max(600, abs(s1 - clamp[0]) * BASE_MS_PER_DEG))
+    pose_log("[베이스 회전] 서보1 %.1f -> %.1f (%d ms, 서보 2~5 유지 %s)" % (clamp[0], s1, ms, [round(v, 1) for v in clamp[1:5]]))
+    after, err = PM.execute_move(app.pose_reader, clamp, target, ms)
+    set_pose_state(app, after)
+    a1 = after[0] if after and after[0] is not None else None
+    pose_log("[베이스 회전] 도착 실제 %s (최대 오차 %s)" % (after, err))
+    b = base_look(after, app.pose_tol) if after and None not in after else None
+    name = b["view"] if b else "서보1 %.0f" % s1
+    return dict(ok=True, s1=a1, err=err, text="베이스 %s (서보1 실제 %s)" % (name, "%.0f" % a1 if a1 is not None else "?"))
 
 
 def pose_current(app, poses):
@@ -1488,6 +1564,17 @@ def main():
                     if time.time() - fps_t >= 2.0:
                         app.fps, fps_n, fps_t = fps_n / (time.time() - fps_t), 0, time.time()
                 continue
+            if req.get("type") == "base_rotate":
+                try:
+                    app.move_result = base_rotate_exec(app, req)
+                except Exception as e:
+                    app.move_result = dict(error="%s: %s" % (type(e).__name__, e))
+                    pose_log("[베이스 회전 오류] " + app.move_result["error"])
+                finally:
+                    app.moving = False
+                    app.busy = False
+                    app.move_done.set()
+                continue
             if req.get("type") in ("pose_plan", "pose_move"):
                 try:
                     if req["type"] == "pose_plan":
@@ -1506,9 +1593,13 @@ def main():
                 continue
             if req.get("type") == "raw":
                 try:
-                    ok, why, pc = OP.check_for_save(req["info"]["observe_mode"],
-                                                    app.pose_reader.read() if app.pose_reader else None,
-                                                    OP.load_poses(), app.pose_tol)
+                    ang = app.pose_reader.read() if app.pose_reader else None
+                    bl = base_look(ang, app.pose_tol) if req["info"]["observe_mode"] == "look" else None
+                    chk = ([OP.read_first_look()[0]] + list(ang[1:])) if bl and bl["rotated"] else ang
+                    ok, why, pc = OP.check_for_save(req["info"]["observe_mode"], chk, OP.load_poses(), app.pose_tol)
+                    if ok and bl:                                 # 베이스 회전 LOOK: 실제 각도 · 베이스 정보 기록
+                        pc = dict(pc, angles=list(ang), text=pc["text"] + (" + 베이스 %s (서보1 %.1f)" % (bl["view"], bl["s1"]) if bl["rotated"] else ""))
+                        req["info"] = dict(req["info"], base_rotation=bl)
                     if not ok:
                         app.raw_result = dict(error=why)
                         print("[원본 저장 거부] %s" % why)

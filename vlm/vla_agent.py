@@ -101,8 +101,10 @@ class VLAAgent(object):
                 self._log("UNREACHABLE", name=cur["name"], x=cur["x"], y=cur["y"],
                           reason=getattr(self.robot, "last_error", None))
                 return "unreachable"
-            if not self.verify or self.robot.holding():  # 확인: 정말 잡았는가
-                self.robot.place(box)
+            if not self.verify or self.robot.holding():  # 확인: 정말 잡았는가 (읽기 실패는 SafetyStop)
+                if self.robot.place(box) is False:        # 놓기 실패를 성공으로 보지 않는다
+                    self._log("PLACE_FAILED", name=cur["name"], box=box, reason=getattr(self.robot, "last_error", None))
+                    return "place_failed"
                 self._log("PLACED", name=cur["name"], box=box, attempt=attempt + 1)
                 return "ok"
             self.robot.release()
@@ -128,6 +130,10 @@ class VLAAgent(object):
         for st in plan["steps"]:                          # 한 단계가 실패해도 다음 단계로 (L4 는 하위 작업 비율)
             try:
                 results.append(self.move_one(by_id[st["object_id"]], st["box"]))
+                if results[-1] == "place_failed":         # 물체를 든 채일 수 있음 -> 더 진행하지 않는다
+                    self._log("DONE", results=results, status="safety_stop")
+                    return {"status": "safety_stop", "reason": "놓기 실패", "done": results.count("ok"),
+                            "total": len(plan["steps"]), "results": results, "time": round(self.robot.now() - self.t0, 1)}
             except Exception as e:                        # 실물 안전 중단 (LOOK 확인 실패 등): 더 진행하지 않는다
                 if type(e).__name__ != "SafetyStop":
                     raise

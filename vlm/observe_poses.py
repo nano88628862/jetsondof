@@ -106,7 +106,7 @@ def read_pulses(dev, sids=range(1, 6)):
     for sid in sids:
         try:
             dev.bus.write_byte_data(ADDR, REG_READ + sid, 0)
-            time.sleep(0.003)
+            time.sleep(0.05)
             w = dev.bus.read_word_data(ADDR, REG_READ)
             p = ((w >> 8) & 0xFF) | ((w << 8) & 0xFF00)
             out.append(p if 200 <= p <= 4000 else None)          # 0 / 65535 등은 읽기 실패로

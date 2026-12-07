@@ -1,0 +1,8 @@
+{
+ "_note": "실행기 조정값 (미실측 가정값). 물체 하나 실제 소요 시간을 재면 OBJECT_BUDGET_S 를 맞출 것",
+ "JOB_TIME_LIMIT": 180.0,
+ "OBJECT_BUDGET_S": 45.0,
+ "MAX_RETRY": 2,
+ "PATH_MODE": "legacy",
+ "_note_path": "PATH_MODE: legacy = 운영 검증 기존 경로 (대회 기본, 충돌 회피 미사용) / guard = collision_guard 충돌 회피 (연구용, 실제 구동 미검증). 환경 변수 VLM_PATH_MODE 가 우선"
+}

@@ -121,19 +121,18 @@ class RealRobot(object):
         """두 번 관측해 같은 자리(10 mm)에 있고 화면 가장자리에 걸리지 않은 물체만 (robot_executor.locate 와 같은 기준).
         --scan 이면 여러 각도를 합친 결과라 가장자리 검사는 하지 않는다 (scan 이 가장자리에 안 걸린 쪽을 고른다)"""
         self.home()
-        rows1, rows2 = self._look_once(), self._look_once()
+        ctx = dict(arm=self.arm, cap=self.cap, det=self.det, classes=self.classes, H=self.H, cam=self.cam, a=self.a)
+        rows2 = RE.vote_observe(ctx, self.a_obs, shots=1 if self.a_obs.scan else None)   # 웹과 같은 3 장 투표 (scan 은 1 회)
         self.rows, out, dropped = {}, [], []
-        self.all_rows = list(rows1) + list(rows2)       # 집기 후보에서 빠진 물체도 이동 높이 계산에는 넣는다
+        self.all_rows = list(rows2)                     # 집기 후보에서 빠진 물체도 이동 높이 계산에는 넣는다
         for r in rows2:
             d, label, p, x, y, info = r
             base = RC.base_name(label)
-            same = [float(np.hypot(q[3] - x, q[4] - y)) for q in rows1 if RC.base_name(q[1]) == base]
-            if not same or min(same) > RE.STABLE_MM:
-                dropped.append("%s (%.0f, %.0f) 두 관측이 다름" % (label, x, y))
+            if not (info or {}).get("stable", True):
+                dropped.append("%s (%.0f, %.0f) 3회 관측 위치 차이 %.0f mm" % (label, x, y, info.get("spread", 0)))
                 continue
-            if not self.a.scan and self._edge(d):
-                dropped.append("%s (%.0f, %.0f) 화면 가장자리" % (label, x, y))
-                continue
+            if not self.a.scan and self._edge(d):              # 잘림은 참고만 (위치를 정할 수 있으면 후보로 둔다)
+                print("    [관측] 참고: %s (%.0f, %.0f) 화면 가장자리" % (label, x, y))
             i = len(out)
             name, defect = plan_name(label)
             self.rows[i] = r
@@ -145,6 +144,9 @@ class RealRobot(object):
 
     # ------------------------------------------------------------- 집기 · 놓기 (같은 순서를 사전 점검 팔과 실제 팔에 쓴다)
     def _seq_pick(self, arm, k):
+        return RE.seq_pick(arm, k)                   # 웹 실행기와 같은 순서 (robot_executor 공용)
+
+    def _seq_pick_old(self, arm, k):
         p, pref = k["p"], k["pref"]
         zl = k["tz"] + p["lift"]
         arm.gripper(int(p["grip_open"]))
@@ -156,6 +158,9 @@ class RealRobot(object):
             HM.move_tip(arm, k["tx"], k["ty"], k["zt"], pref, HM.TRAVEL_PITCH_MIN)
 
     def _seq_place(self, arm, k, box):
+        return RE.seq_place(arm, dict(k, place=self.boxes[box]))   # 웹 실행기와 같은 순서
+
+    def _seq_place_old(self, arm, k, box):
         p, pref, zt = k["p"], k["pref"], k["zt"]
         bx, by = self.boxes[box]
         for wx, wy in HM.arc_points(k["tx"], k["ty"], bx, by):          # 높이를 지킨 채 박스 위로
@@ -230,7 +235,17 @@ class RealRobot(object):
         return None
 
     def holding(self):
-        """그리퍼가 명령한 닫힘 각까지 닫히지 못했으면 물체를 문 것. 읽지 못하면 True (멈추지 않고 진행)"""
+        """그리퍼가 명령한 닫힘 각까지 닫히지 못했으면 물체를 문 것 (robot_executor.check_hold 공용).
+        읽지 못하면 성공으로 보지 않고 SafetyStop (물체를 든 채일 수 있음)"""
+        if self.dry or self._pick is None:
+            return True
+        held, txt = RE.check_hold(self.arm, self._pick)
+        print("    holding: " + txt)
+        if held is None:
+            raise SafetyStop("파지 확인 불가 (%s) - 물체를 든 채일 수 있음" % txt)
+        return held
+
+    def holding_old(self):
         if self.dry or self._pick is None:
             return True
         time.sleep(0.2)

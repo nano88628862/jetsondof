@@ -1,0 +1,21 @@
+{
+ "_note": "VLA (command_web · run_command · robot_executor) 가 쓰는 YOLO 모델. 경로는 ~/project/USB-Camera/custom 기준. active 를 바꾸거나 VLM_MODEL=v10 으로 실행. 일반 검출 (detect_web.py) 은 --engine / --yaml 인자로 선택",
+ "active": "v9",
+ "models": {
+  "v9": {
+   "engine": "models/yolo11n_set_v9_fp16.engine",
+   "yaml": "models/data_set_v9.yaml",
+   "note": "Roboflow set v9, 2026-12-01 (운영 중)"
+  },
+  "v10": {
+   "engine": "models/yolo11n_set_v10_fp16.engine",
+   "yaml": "models/data_set_v10.yaml",
+   "note": "set v10 (1,150장), 엔진은 젯슨에서 변환 후 사용"
+  },
+  "v11": {
+   "engine": "~/project/vlm_final_work/models_v11/yolo11n_set_v11_fp16.engine",
+   "yaml": "~/project/vlm_final_work/models_v11/data_set_v11.yaml",
+   "note": "set v11 (Colab, Test mAP50 0.9914 사용자 보고). 엔진은 젯슨 trtexec FP16 (2026-12-07). 운영 모델 폴더에 복사하지 않음"
+  }
+ }
+}

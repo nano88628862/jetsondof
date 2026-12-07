@@ -1,0 +1,5 @@
+{
+ "_note": "박스 벽 치수 (베이스 mm). 실측 전에는 null -> collision_guard 가 벽 검사를 생략하고 로그에 '검사 생략' 으로 남김. cx, cy = 박스 중심 (기존 HM.BOX_LEFT/RIGHT 는 놓는 지점), hx, hy = 바깥 반폭, h = 벽 높이",
+ "status": "실측 필요",
+ "boxes": {"left": null, "right": null}
+}

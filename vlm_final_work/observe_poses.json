@@ -1,0 +1,32 @@
+{
+ "look_left": {
+  "servo": [
+   120.0,
+   110.0,
+   10.0,
+   10.0,
+   90.0
+  ],
+  "command_reachable": true,
+  "source": "user_specified",
+  "note": "사용자 지정 LEFT (12-03)",
+  "registered_at": "2026-12-03T03:54:26.758646",
+  "homography": null,
+  "homography_note": "자세별 호모그래피 없음: 이 자세 사진은 검출 · 재학습용. 좌표 변환에 쓰지 않음"
+ },
+ "look_right": {
+  "servo": [
+   60.0,
+   110.0,
+   10.0,
+   10.0,
+   90.0
+  ],
+  "command_reachable": true,
+  "source": "user_specified",
+  "note": "사용자 지정 RIGHT (12-03)",
+  "registered_at": "2026-12-03T03:54:27.171414",
+  "homography": null,
+  "homography_note": "자세별 호모그래피 없음: 이 자세 사진은 검출 · 재학습용. 좌표 변환에 쓰지 않음"
+ }
+}

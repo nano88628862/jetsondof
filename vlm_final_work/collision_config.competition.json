@@ -1,0 +1,7 @@
+{
+ "_note": "대회용 후보 (기본 아님). 실제 구동 로그 46 단계 재계산: 기본 (25+8, 쥔 10) 은 실제 완료 20 단계 중 10 개를 막고, 이 설정 (0+0, 쥔 간격 검사 끔) 은 0 개. 팔 중심선이 물체 모델 원기둥 안으로 들어가는 경로만 막는다. 적용: cp collision_config.competition.json collision_config.json (원복: git checkout collision_config.json). 실측 (그리퍼 폭) 후 다시 정할 것",
+ "ARM_R": 0.0,
+ "COORD_ERR_MM": 0.0,
+ "HELD_GAP_MM": -1000.0,
+ "SEG_STEP_DEG": 2.5
+}

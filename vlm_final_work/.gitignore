@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+log/
+models_v10/
+models_v11/

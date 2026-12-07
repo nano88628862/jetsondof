@@ -47,6 +47,7 @@ import homography_move as HM  # noqa: E402
 import multi_view as MV  # noqa: E402
 import robot_executor as RX  # noqa: E402
 import run_command as RC  # noqa: E402
+import vla_bridge as VB  # noqa: E402  (14주차 팀 기능: 규칙 계획 대체 · 불량 v2 · 검사기 · sim14)
 from validator import validate, mentioned_classes  # noqa: E402
 from web_view import WebView, TeeStdout  # noqa: E402
 
@@ -145,7 +146,9 @@ def set_stage(text, **partial):
 # ================================================================ 계획기
 def ask_planner(command, objects, boxes, image_b64, feedback=None):
     """run_command.ask_planner 와 같은 요청. 실패는 sys.exit 대신 (None, 오류문) 으로 돌려준다"""
-    body = {"command": command, "objects": objects, "boxes": list(boxes)}
+    drop = ("votes", "mean_conf", "rep_s1", "h", "block", "warn")       # 화면용 필드는 계획기에 보내지 않음
+    body = {"command": command, "objects": [{k: v for k, v in o.items() if k not in drop} for o in objects],
+            "boxes": list(boxes)}
     if image_b64:
         body["image_jpeg_b64"] = image_b64
     if feedback:
@@ -202,6 +205,7 @@ class Worker(threading.Thread):
             self.boxes = {"left": tuple(HM.BOX_LEFT), "right": tuple(HM.BOX_RIGHT)}
             self.H = HM.load_h("H.npy")
             self.cam = HM.look_cam(arm)
+            VB.install_defect_v2()                                        # 불량 하위 종류: defect_rules_v2
             det, self.classes = HM.make_det(self.a)
             self.det = det
             cap = self.cap = Vi.open_camera(self.args.cam)
@@ -299,14 +303,16 @@ class Worker(threading.Thread):
                     ST.current["stage"] = ST.stage = st["phase"]
             self.show_still(HM.OUT_IMG, "%s %s job %d" % (level, res["mode"].upper(), res["job_id"]))
         return RX.Executor(self.ctx, res["mode"] == "go", stop=res["_stop"], report=report, level=level,
-                           rot_trial=res.get("rot_trial", False), sweep_ok=res.get("confirm_rotate", False))
+                           sweep_ok=res.get("confirm_rotate", False))
 
     # ---------------------------------------------------------------- 베이스 회전 다중 관측
     def make_scanner(self, res):
-        def report(text, angle=None, view=None):
+        def report(text, angle=None, view=None, **kw):        # kw: round / rounds (내장 round() 를 가리지 않게 kw 로 받는다)
             with ST.lock:
                 if ST.current is not None:
                     ST.current["stage"] = ST.stage = text
+                    if kw.get("round") is not None:
+                        ST.current["scan_round"] = u"%d/%d" % (kw["round"], kw.get("rounds") or 1)
                 if view is not None and view.get("jpeg"):
                     ST.view_seq += 1
                     ST.views[int(round(view["s1"]))] = dict(jpeg=view["jpeg"], seq=ST.view_seq, name=view["name"],
@@ -318,22 +324,23 @@ class Worker(threading.Thread):
                     self.web.update(img)
         return MV.Scanner(self.ctx, res["motion"], res["_stop"], report, sweep_ok=res.get("confirm_rotate"))
 
-    def run_scan(self, res, seq, known=()):
+    def run_scan(self, res, seq, known=(), rounds=1):
         """관측 + 통합. res["scan"] 과 ST.scan 에 기록. 정지 · 중단이면 status 가 ok 가 아님 (부분 결과는 그대로 보여 줌)"""
         sc = self.make_scanner(res)
         t0 = time.time()
         status, reason = "ok", None
         try:
-            views = sc.scan(seq, known)
+            views = sc.scan(seq, known, rounds)
         except MV.ScanStop:
             views, status, reason = sc.partial, "stopped", u"사용자 정지 - 지금 자세에서 멈춤 (LOOK 복귀는 'LOOK 복귀' 버튼)"
         except MV.ScanAbort as e:
             views, status, reason = sc.partial, "aborted", str(e)
         fused = MV.fuse(views, self.H, self.cam, self.a) if views else {"objects": [], "coverage": None}
         summary = dict(status=status, reason=reason, job_id=res["job_id"], t=time.strftime("%H:%M:%S"),
-                       t_total=round(time.time() - t0, 2), seq=[MV.view_name(s) for s in seq],
+                       t_total=round(time.time() - t0, 2), seq=[MV.view_name(s) for s in seq], rounds=rounds,
+                       rounds_done=max([v.get("round", 1) for v in views] or [0]),
                        views=[dict(name=v["name"], s1=v["s1"], n=len(v["dets"]), t_move=v.get("t_move"),
-                                   t_total=v.get("t_total")) for v in views],
+                                   t_total=v.get("t_total"), round=v.get("round", 1)) for v in views],
                        objects=fused["objects"], coverage=fused["coverage"])
         res["scan"] = summary
         res.setdefault("timing", {})["scan_s"] = summary["t_total"]
@@ -354,7 +361,7 @@ class Worker(threading.Thread):
         """버튼: view (한 자세) / fullscan (90 -> 110 -> 70 -> 90) / home (LOOK 복귀)"""
         t = res["task"]
         if t == "fullscan":
-            s = self.run_scan(res, MV.FULL_SCAN)
+            s = self.run_scan(res, MV.FULL_SCAN, rounds=MV.SCAN_ROUNDS)
         elif t == "view":
             s = self.run_scan(res, [res["s1"]])
         else:
@@ -382,7 +389,7 @@ class Worker(threading.Thread):
             seq = MV.FULL_SCAN if (res["motion"] and res["obs"] == "auto") else [MV.LOOK_S1]
             if res["obs"] == "auto" and not res["motion"]:
                 res["scan_note"] = u"Dry-run: 베이스 회전 관측은 하지 않고 LOOK 한 장만 통합"
-            s = self.run_scan(res, seq)
+            s = self.run_scan(res, seq, rounds=MV.SCAN_ROUNDS)
             if s["status"] != "ok":
                 res["error"] = u"관측 %s: %s (분류 안 함)" % (s["status"], s["reason"])
                 return
@@ -393,7 +400,7 @@ class Worker(threading.Thread):
         st = self.make_executor(res, "L2").run_l2(scene=scene)
         res["exec"] = st
         if st["result"] != "ok":
-            res["error"] = u"%s: %s" % ({"stopped": u"정지", "aborted": u"안전 중단"}.get(st["result"], st["result"]),
+            res["error"] = u"%s: %s" % ({"stopped": u"정지", "aborted": u"안전 중단", "partial": u"일부 실패"}.get(st["result"], st["result"]),
                                        st["reason"])
         RC.log_run({"t": time.time(), "src": "command_web", "task": "l2", "mode": res["mode"], "obs": res["obs"],
                     "go": res["mode"] == "go", "exec": st, "roi": self.roi_state})
@@ -414,8 +421,27 @@ class Worker(threading.Thread):
                                % (self.arm.LOOK, pe[1], pe[0]))
         # 2. 관측 (run_command.observe_roi 그대로: HM.observe + ROI)
         set_stage(u"YOLO 관측")
-        rows = RC.observe_roi(self.arm, self.cap, self.det, self.classes, self.H, self.cam, a)
+        rows = RX.vote_observe(self.ctx, a)                    # LOOK 3 장 투표 (클래스 다수결 · 좌표 중앙값)
         objects = RC.scene_of(rows or [])
+        if VB.wants_inspect(cmd) and rows:                    # L5: 상태 · 불량을 묻는 명령 -> VLM 검사기 (inspector)
+            set_stage(u"VLM 검사 (정상 · 불량)")
+            try:
+                ext = RC.inspect_rows(rows, self.cap, self.det, self.classes, cmd, "auto")
+                objects = RC.scene_of(rows, ext)
+                res["inspect"] = [{k: e.get(k) for k in ("yolo_class", "quality", "defect_kind", "inspection_status")}
+                                  for e in ext]
+            except Exception as e:
+                res["inspect_error"] = u"%s: %s" % (type(e).__name__, e)
+        for o, r in zip(objects, rows or []):
+            info = r[5] or {}
+            o.setdefault("h", float(r[2]["h"]))
+            o["rep_s1"] = 90.0
+            o["votes"], o["mean_conf"] = info.get("votes"), info.get("mean_conf")
+            o["conf"] = round(float((info.get("mean_conf") or {}).get(RC.base_name(o["name"]), o["conf"])), 2)
+            if not info.get("stable", True):
+                o["graspable"], o["block"] = False, [u"위치 불안정 (3회 관측 차이 %.0f mm)" % info.get("spread", 0)]
+            if VB.unknown_subtype(o["name"]):
+                o["graspable"], o["block"] = False, [u"불량 세부 종류 불명 (파지값 없음)"]
         exec_objects = objects
         self.show_still(HM.OUT_IMG, "OBSERVED (job %d)" % res["job_id"])
         set_stage(u"장면 %d개" % len(objects), objects=objects, roi=self.roi_state)
@@ -437,7 +463,7 @@ class Worker(threading.Thread):
                 why = u"LOOK 에서 클래스 모호 (%s)" % " / ".join(amb[0])
         if why and not res["motion"]:
             res["scan_note"] = u"추가 관측 필요 (%s) - Dry-run 은 회전하지 않으므로 LOOK 통합 장면만 사용" % why
-            s = self.run_scan(res, [MV.LOOK_S1])             # 회전 없이 LOOK 만 통합: 클래스 모호 · 잘림 · 파지 차단 표시 유지
+            s = self.run_scan(res, [MV.LOOK_S1], rounds=MV.SCAN_ROUNDS)   # 회전 없이 LOOK 만 통합: 클래스 모호 · 잘림 · 파지 차단 표시 유지
             if s["status"] != "ok":
                 res["error"] = u"관측 %s: %s (계획하지 않음)" % (s["status"], s["reason"])
                 return
@@ -448,7 +474,7 @@ class Worker(threading.Thread):
         elif why:
             set_stage(u"자동 다중 관측: " + why)
             known = [dict(x=r[3], y=r[4], h=r[2]["h"], name=r[1]) for r in rows or []]
-            s = self.run_scan(res, MV.FULL_SCAN, known)
+            s = self.run_scan(res, MV.FULL_SCAN, known, rounds=MV.SCAN_ROUNDS)
             if s["status"] != "ok":
                 res["error"] = u"관측 %s: %s (계획하지 않음)" % (s["status"], s["reason"])
                 return
@@ -461,22 +487,29 @@ class Worker(threading.Thread):
         # 3. 계획 + 검증 (실패 시 이유를 붙여 한 번만 다시 - run_command 와 같음)
         set_stage(u"계획기 요청 (%s)" % (ST.planner.get("model") or "?"))
         out, err = ask_planner(cmd, objects, boxes, img)
-        if err:
-            raise RuntimeError(err)
+        res["planner_source"] = u"gemini"
+        if err:                                                # 네트워크 · 서버 · 시간 초과 -> 팀 규칙 계획기 (planner_rule)
+            set_stage(u"Gemini 실패 -> 규칙 계획기")
+            plan_r, info = VB.rule_plan(cmd, objects)
+            out = {"plan": plan_r, "model": u"planner_rule", "latency_s": round(info["ms"] / 1000.0, 3), "usage": None}
+            res["planner_source"] = u"rule (Gemini 실패: %s)" % err
         plan = out["plan"]
         errs = validate(plan, objects, boxes, cmd)
         res.update(plan_first=plan, model=out.get("model"), planner_latency_s=out.get("latency_s"),
                    usage=out.get("usage"))
-        if errs:
+        if errs and res["planner_source"] == u"gemini":
             set_stage(u"검증 실패 -> 다시 요청", plan=plan, validation_errors=errs)
             out, err = ask_planner(cmd, objects, boxes, img, feedback="; ".join(errs))
             if err:
-                raise RuntimeError(err)
+                plan_r, info = VB.rule_plan(cmd, objects)
+                out = {"plan": plan_r, "model": u"planner_rule", "latency_s": round(info["ms"] / 1000.0, 3)}
+                res["planner_source"] = u"rule (Gemini 재요청 실패: %s)" % err
             plan = out["plan"]
             errs = validate(plan, objects, boxes, cmd)
             res["retried"] = True
             res["planner_latency_s"] = round((res["planner_latency_s"] or 0) + (out.get("latency_s") or 0), 2)
-        res.update(plan=plan, validation_errors=errs, level=level_of(plan),
+        res.update(plan=plan, validation_errors=errs,
+                   level=("L5" if (VB.wants_inspect(cmd) and level_of(plan) != "-") else level_of(plan)),
                    steps_desc=describe_steps(plan, objects, boxes) if not errs else [])
         res.setdefault("timing", {})["planner_s"] = res["planner_latency_s"]
         rec = {"t": time.time(), "src": "command_web", "command": cmd, "objects": objects, "plan": plan,
@@ -496,7 +529,7 @@ class Worker(threading.Thread):
             rec["exec"] = st
             rec["go"] = mode == "go"
             if st["result"] != "ok":
-                res["error"] = u"%s: %s" % ({"stopped": u"정지", "aborted": u"안전 중단"}.get(st["result"], st["result"]),
+                res["error"] = u"%s: %s" % ({"stopped": u"정지", "aborted": u"안전 중단", "partial": u"일부 실패"}.get(st["result"], st["result"]),
                                            st["reason"])
         res["timing"]["pipeline_s"] = round(time.time() - t_job, 2)
         RC.log_run(rec)
@@ -528,7 +561,7 @@ def handle_command(body):
             return 400, {"error": u"관측 각도는 110 / 90 / 70 만"}
         cmd = u"(%s 관측 %g도)" % (MV.view_name(s1), s1)
     elif task == "fullscan":
-        cmd = u"(전체 탐색 90 -> 110 -> 70 -> 90)"
+        cmd = u"(전체 탐색 90 -> 110 -> 70 -> 90 x %d회)" % MV.SCAN_ROUNDS
     elif task == "home":
         cmd = u"(LOOK 복귀)"
     elif task == "l2":
@@ -550,11 +583,6 @@ def handle_command(body):
             return 403, {"error": u"모터 이동이 꺼진 서버 (command_web.py --allow-go 로 시작해야 함)"}
         if motion and not permitted:
             return 403, {"error": u"실제 구동 확인이 없음 (화면에서 '실제 구동 활성화' 체크)"}
-    rot_trial = req.get("rot_trial") is True
-    if rot_trial and not (task == "nl" and mode in ("dry", "go")):
-        return 400, {"error": u"'회전 좌표 파지 시험' 은 L3 자연어 명령의 Dry-run / Real-run 에서만"}
-    if rot_trial and mode == "go" and req.get("confirm_rotate") is not True:
-        return 403, {"error": u"'회전 좌표 파지 시험' 실제 구동에는 '회전 경로 확인' 이 필요"}
     with ST.lock:
         if ST.busy:
             return 409, {"error": u"이전 명령 처리 중 - 끝난 뒤 다시 보내세요", "job_id": (ST.current or {}).get("job_id")}
@@ -564,7 +592,7 @@ def handle_command(body):
         ST.job_seq += 1
         ST.stop = threading.Event()
         job = {"job_id": ST.job_seq, "command": cmd, "mode": mode, "task": task, "obs": obs, "s1": s1,
-               "motion": bool(motion), "confirm_rotate": req.get("confirm_rotate") is True, "rot_trial": rot_trial,
+               "motion": bool(motion), "confirm_rotate": req.get("confirm_rotate") is True,
                "no_image": bool(req.get("no_image")),
                "t": time.strftime("%H:%M:%S"), "stage": u"대기열", "objects": None, "plan": None,
                "validation_errors": None, "error": None, "exec": None, "_stop": ST.stop}
@@ -600,7 +628,6 @@ def make_route(web, args):
             with web.cond:
                 s["log"] = list(web.lines)[-80:]
             s["modes"] = {"dry": True, "go": ALLOW_GO}
-            s["rot_validation"] = {k: dict(zip(("ok", "text"), MV.rot_view_status(float(k)))) for k in ("110", "70")}
             for k in ("current", "last"):                         # 내부 객체 (정지 이벤트) 는 내보내지 않는다
                 if s.get(k):
                     s[k] = {kk: vv for kk, vv in s[k].items() if not kk.startswith("_")}
@@ -609,6 +636,27 @@ def make_route(web, args):
             return j(*handle_command(body))
         if method == "POST" and path == "/api/stop":
             return j(*handle_stop())
+        if method == "GET" and path == "/api/sim":
+            return j(200, VB.sim_info())
+        if method == "GET" and path.startswith("/sim/"):
+            data = VB.sim_image(path[len("/sim/"):].split("?")[0])
+            return (200, "image/png", data) if data else (404, "text/plain; charset=utf-8", b"not found")
+        if method == "POST" and path in ("/api/sim/plan", "/api/sim/run"):
+            try:
+                req = json.loads(body.decode("utf-8") or "{}")
+            except ValueError:
+                return j(400, {"error": u"JSON 요청이 아님"})
+            cmd = " ".join(str(req.get("command") or "").split())[:MAX_CMD_LEN]
+            if not cmd:
+                return j(400, {"error": u"명령이 비어 있음"})
+            if path.endswith("/run"):
+                return j(200, VB.sim_run(cmd, str(req.get("scene") or "pingpong,eraser,wood_cube,battery")))
+            with ST.lock:                                    # 지금 장면: 마지막 통합 관측, 없으면 마지막 명령의 LOOK 장면
+                objs = ((ST.scan or {}).get("objects") or ((ST.last or {}).get("objects")) or [])
+            plan, info = VB.rule_plan(cmd, objs)
+            boxes = {"left": tuple(HM.BOX_LEFT), "right": tuple(HM.BOX_RIGHT)}
+            return j(200, {"scene": VB.rule_scene(objs), "plan": plan, "validator": validate(plan, objs, boxes, cmd),
+                           "info": info, "note": u"모터 없음 · 규칙 계획기 (planner_rule) 미리보기"})
         if method == "GET" and path.startswith("/view/"):           # /view/110.jpg?seq -> 그 각도 마지막 촬영 (YOLO 표시)
             try:
                 k = int(path[len("/view/"):].split(".")[0])
@@ -658,9 +706,9 @@ canvas#map{width:100%;max-width:520px;background:#0b0d11;border:1px solid var(--
 <div class="card"><img id="v" src="/stream" width="640" height="480" alt="카메라"></div>
 <div class="card"><h2>베이스 회전 다중 관측 (서보 1만 회전 · LOOK 팔 모양 그대로)</h2>
 <div class="btns"><button data-t="view" data-s="110">왼쪽 관측 110°</button><button data-t="view" data-s="90">중앙 관측 90°</button>
-<button data-t="view" data-s="70">오른쪽 관측 70°</button><button data-t="fullscan">전체 탐색 90→110→70→90</button>
+<button data-t="view" data-s="70">오른쪽 관측 70°</button><button data-t="fullscan">전체 탐색 90→110→70→90 × 3회</button>
 <button data-t="home">LOOK 복귀</button></div>
-<div class="muted" style="font-size:12px;margin-top:6px">회전에는 '실제 구동 활성화' + '회전 경로 확인' 이 필요합니다. 회전 좌표는 파지에 쓰지 않습니다 (검증 전).</div>
+<div class="muted" style="font-size:12px;margin-top:6px">회전에는 '실제 구동 활성화' + '회전 경로 확인' 이 필요합니다. 회전 관측 물체는 파지 직전 그 자세에서 다시 재검출 → LOOK 복귀 → 파지.</div>
 <div id="sc" class="stage muted">관측 없음</div>
 <div class="gal"><figure><img id="g110" alt=""><figcaption id="c110">BASE_LEFT 110°</figcaption></figure>
 <figure><img id="g90" alt=""><figcaption id="c90">LOOK 90°</figcaption></figure>
@@ -681,9 +729,7 @@ canvas#map{width:100%;max-width:520px;background:#0b0d11;border:1px solid var(--
 <label id="gol"><input type="radio" name="m" value="go" id="go" disabled> Real-run (실제 파지)</label>
 <label><input type="checkbox" id="ni"> 영상 없이</label></div>
 <div class="modes" id="gob" style="display:none;flex-wrap:wrap"><label style="color:var(--warn)"><input type="checkbox" id="gc"> 실제 구동 활성화 (작업대 정리 · 손 치움 확인)</label>
-<label style="color:var(--warn)"><input type="checkbox" id="rc"> 회전 경로 확인 (로봇 앞 15 cm 안 · 높이 5 cm 넘는 물체 없음 - 카메라 사각지대)</label>
-<label style="color:var(--warn)"><input type="checkbox" id="rt"> 회전 좌표 파지 시험 (검증 통과 자세 · 클래스, L3 물체 하나)</label></div>
-<div class="muted" id="rv" style="font-size:12px;margin-top:4px"></div>
+<label style="color:var(--warn)"><input type="checkbox" id="rc"> 회전 경로 확인 (로봇 앞 15 cm 안 · 높이 5 cm 넘는 물체 없음 - 카메라 사각지대)</label></div>
 <div class="stage" id="st"></div><div class="err" id="fe"></div></div>
 <div class="card"><h2>통합 객체 목록</h2><div id="fo" class="muted tbl">-</div></div>
 <div class="card"><h2>실행 진행 (파지 · 이동 · 분류)</h2><div id="ex" class="muted">-</div></div>
@@ -691,6 +737,12 @@ canvas#map{width:100%;max-width:520px;background:#0b0d11;border:1px solid var(--
 <div class="card"><h2>JSON 작업 계획</h2><div id="pm" class="muted"></div><pre id="pj">-</pre><div id="sd"></div></div>
 <div class="card"><h2>오류</h2><div id="er" class="muted">없음</div></div>
 <div class="card"><h2>최근 명령</h2><div id="hi" class="muted">-</div></div>
+<div class="card"><h2>시뮬레이터 · 미니 VLA (sim14)</h2><div id="sm" class="muted" style="font-size:12px">-</div>
+<form id="sf" style="margin-top:8px"><input id="sc_cmd" type="text" maxlength="200" placeholder="예: 건전지 빼고 전부 왼쪽에 넣어" autocomplete="off">
+<button type="button" id="sp1">규칙 계획 미리보기</button><button type="button" id="sp2">시뮬레이터 실행</button></form>
+<pre id="so" style="margin-top:8px;max-height:220px">-</pre>
+<details style="margin-top:8px"><summary class="muted">결과 (RESULTS.md) · 그림 · 에이전트 로그</summary><pre id="sr" style="max-height:300px">-</pre>
+<div id="si" class="gal" style="grid-template-columns:repeat(4,minmax(0,1fr))"></div><pre id="sl" style="max-height:200px;margin-top:6px">-</pre></details></div>
 </section></main>
 <script>
 const $=id=>document.getElementById(id);let busy=false,sending=false;
@@ -708,21 +760,21 @@ function render(s){
  document.querySelectorAll('.btns button').forEach(b=>b.disabled=busy);
  const sv=(s.arm&&s.arm.servo)||null;pill($('ag'),sv?(Math.abs(sv[0]-90)<=3?'ok':'warn'):'',sv?('서보1 '+sv[0]+'° '+({110:'BASE_LEFT',90:'LOOK',70:'BASE_RIGHT'}[Math.round(sv[0]/10)*10]||'')):'각도 ?');
  renderScan(s);
- const rv=s.rot_validation||{};$('rv').innerHTML='회전 좌표 검증: '+['110','70'].map(k=>'<span class="'+(rv[k]&&rv[k].ok?'ok':'warn')+'">'+esc(rv[k]?rv[k].text:'-')+'</span>').join(' · ');
  const r=s.current||s.last;
- const x=r&&r.exec;if(x){const col={'완료':'ok','dry 통과':'ok','들고 정지':'ok','중단':'bad','정지':'warn'};
+ const x=r&&r.exec;if(x){const col={'완료':'ok','dry 통과':'ok','들고 정지':'ok','완료(확인 못 함)':'warn','중단':'bad','실패':'bad','차단':'warn','재시도':'warn','정지':'warn','대상 아님':''};
   $('ex').className='';$('ex').innerHTML='<div>'+esc(x.level)+' · <b>'+(x.mode==='go'?'실제 구동':'Dry-run')+'</b> · '+esc(x.phase)+(x.result?(' · 결과 <b>'+esc(x.result)+'</b>'):'')+'</div>'+
-  (x.reason?'<div class="err">'+esc(x.reason)+'</div>':'')+(x.tasks.length?'<table><tr><th>#</th><th>대상</th><th>상자</th><th>좌표</th><th>상태</th></tr>'+x.tasks.map(t=>'<tr><td>'+t.i+'</td><td>'+esc(t.label||t.target)+'</td><td>'+esc(t.box)+'</td><td>'+esc((t.xy||t.plan_xy||[]).join(', '))+'</td><td><span class="'+(col[t.state]||'')+'">'+esc(t.state)+'</span></td></tr>').join('')+'</table>':'')}
+  (x.reason?'<div class="err">'+esc(x.reason)+'</div>':'')+(x.tasks.length?'<table><tr><th>#</th><th>대상</th><th>상자</th><th>좌표</th><th>상태</th></tr>'+x.tasks.map(t=>'<tr><td>'+t.i+'</td><td>'+esc(t.label||t.target)+'</td><td>'+esc(t.box)+'</td><td>'+esc((t.xy||t.plan_xy||[]).join(', '))+'</td><td><span class="'+(col[t.state]||'')+'">'+esc(t.state)+'</span>'+(t.attempt>1?' ('+t.attempt+'회차)':'')+
+  ((t.votes||t.hold||t.warn||((t.state==='실패'||t.state==='차단'||t.state==='대상 아님')&&t.detail))?'<br><span class="muted" style="font-size:11px">'+esc([t.votes?'득표 '+t.votes:'',t.hold,t.warn,(t.state==='실패'||t.state==='차단'||t.state==='대상 아님')?t.detail:''].filter(Boolean).join(' · '))+'</span>':'')+'</td></tr>').join('')+'</table>':'')}
  else if(!s.current){$('ex').className='muted';$('ex').textContent=r?'실행 없음':'-'}
  const tm=(r&&r.timing)||{};
  $('st').innerHTML=r?('<span class="muted">작업 '+r.job_id+' · '+esc(r.command)+' · '+esc(r.mode)+(r.obs?' · 관측 '+esc(r.obs):'')+'</span><br>단계: <b>'+esc(r.stage)+'</b>'+
-  (r.total_s!=null?' · 전체 '+r.total_s+'s':'')+(tm.scan_s!=null?' · 탐색 '+tm.scan_s+'s':'')+(tm.planner_s!=null?' · Gemini '+tm.planner_s+'s':'')+
+  (r.scan_round&&s.current?' · <b>전체 탐색 '+esc(r.scan_round)+'</b>':'')+(r.total_s!=null?' · 전체 '+r.total_s+'s':'')+(tm.scan_s!=null?' · 탐색 '+tm.scan_s+'s':'')+(tm.planner_s!=null?' · Gemini '+tm.planner_s+'s':'')+
   (r.scene_source?'<br><span class="muted">장면: '+esc(r.scene_source)+(r.scan_reason?' ('+esc(r.scan_reason)+')':'')+'</span>':'')+
   (r.scan_note?'<br><span style="color:var(--warn)">'+esc(r.scan_note)+'</span>':'')):'';
- if(r&&r.objects){$('ob').className='';$('ob').innerHTML=r.objects.length?'<table><tr><th>id</th><th>이름</th><th>x</th><th>y</th><th>conf</th></tr>'+r.objects.map(o=>'<tr><td>'+o.id+'</td><td>'+esc(o.name)+'</td><td>'+o.x+'</td><td>'+o.y+'</td><td>'+o.conf+'</td></tr>').join('')+'</table>':'검출된 물체 없음'}
+ if(r&&r.objects){$('ob').className='';$('ob').innerHTML=r.objects.length?'<table><tr><th>id</th><th>최종 클래스</th><th>x</th><th>y</th><th>conf</th><th>득표 (평균 conf)</th></tr>'+r.objects.map(o=>'<tr><td>'+o.id+'</td><td>'+esc(o.name)+'</td><td>'+o.x+'</td><td>'+o.y+'</td><td>'+o.conf+'</td><td>'+vt(o)+'</td></tr>').join('')+'</table>':'검출된 물체 없음'}
  else if(!r){$('ob').textContent='-'}
  if(r&&r.plan){$('pj').textContent=JSON.stringify(r.plan,null,2);
-  $('pm').innerHTML='모델 '+esc(r.model)+' · 계획기 '+r.planner_latency_s+'s · 수준 '+esc(r.level)+(r.retried?' · 재요청 1회':'');
+  $('pm').innerHTML='모델 '+esc(r.model)+' · 계획기 '+r.planner_latency_s+'s · 수준 '+esc(r.level)+(r.retried?' · 재요청 1회':'')+(r.planner_source?' · 출처 '+esc(r.planner_source):'');
   $('sd').innerHTML=(r.steps_desc&&r.steps_desc.length)?'<ul>'+r.steps_desc.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>':(r.plan.message?'<div>'+esc(r.plan.message)+'</div>':'')}
  else if(r&&!s.current){$('pj').textContent='-';$('pm').textContent='';$('sd').innerHTML=''}
  const e=[];if(r&&r.validation_errors&&r.validation_errors.length)e.push('검증: '+r.validation_errors.join('; '));if(r&&r.error)e.push(r.error);
@@ -730,18 +782,20 @@ function render(s){
  $('hi').innerHTML=(s.history&&s.history.length)?'<table>'+s.history.map(h=>'<tr><td>#'+h.job_id+'</td><td>'+esc(h.command)+'</td><td>'+esc(h.mode)+'</td><td>'+esc(h.status||'-')+'</td><td>'+(h.error?'<span class="err">오류</span>':'')+'</td><td>'+h.total_s+'s</td></tr>').join('')+'</table>':'-';
  const L=$('log'),bottom=L.scrollTop+L.clientHeight>=L.scrollHeight-8;L.textContent=(s.log||[]).join('\\n');if(bottom)L.scrollTop=L.scrollHeight}
 const seen={};
+function vt(o){const v=o.votes||{},m=o.mean_conf||{};const k=Object.keys(v).sort((a,b)=>v[b]-v[a]||(m[b]||0)-(m[a]||0));
+ return k.length?k.map(c=>esc(c)+' '+v[c]+'표 ('+(m[c]!=null?Number(m[c]).toFixed(2):'-')+')').join('<br>'):'-'}
 function renderScan(s){
  const vs=s.views||{};for(const k of ['110','90','70']){const v=vs[k];if(v&&seen[k]!==v.seq){seen[k]=v.seq;$('g'+k).src='/view/'+k+'.jpg?'+v.seq}
   $('c'+k).textContent=({110:'BASE_LEFT 110°',90:'LOOK 90°',70:'BASE_RIGHT 70°'}[k])+(v?(' · '+v.t+' · 검출 '+v.n+(v.t_total!=null?' · '+v.t_total+'s':'')+' · 작업 '+v.job_id):' · 촬영 없음')}
  const sc=s.scan;if(!sc){return}
  const st={ok:'ok',stopped:'warn',aborted:'bad'}[sc.status]||'';
- $('sc').className='stage';$('sc').innerHTML='<span class="'+st+'">'+esc(sc.status)+'</span> · 작업 '+sc.job_id+' · '+sc.t+' · 전체 '+sc.t_total+'s · 순서 '+esc(sc.seq.join(' → '))+'<br>'+
-  sc.views.map(v=>esc(v.name)+' '+(v.t_total!=null?v.t_total+'s':'')+' (검출 '+v.n+')').join(' · ')+(sc.reason?'<div class="err">'+esc(sc.reason)+'</div>':'');
+ $('sc').className='stage';$('sc').innerHTML='<span class="'+st+'">'+esc(sc.status)+'</span> · 작업 '+sc.job_id+' · '+sc.t+' · 전체 '+sc.t_total+'s · 순서 '+esc(sc.seq.join(' → '))+' · 전체 탐색 '+(sc.rounds_done||1)+'/'+(sc.rounds||1)+'회<br>'+
+  sc.views.map(v=>(sc.rounds>1?v.round+'회차 ':'')+esc(v.name)+' '+(v.t_total!=null?v.t_total+'s':'')+' (검출 '+v.n+')').join(' · ')+(sc.reason?'<div class="err">'+esc(sc.reason)+'</div>':'');
  const ob=sc.objects||[];
- $('fo').className='tbl';$('fo').innerHTML=ob.length?'<table><tr><th>id</th><th>클래스</th><th>x</th><th>y</th><th>conf</th><th>관측 (대표)</th><th>횟수</th><th>잘림</th><th>모호</th><th>파지</th></tr>'+ob.map(o=>
-  '<tr><td>'+o.id+'</td><td>'+esc(o.name)+'</td><td>'+o.x+'</td><td>'+o.y+'</td><td>'+o.conf+'</td><td>'+esc(o.views.join(', '))+' <span class="muted">('+esc(o.rep_view)+')</span>'+
+ $('fo').className='tbl';$('fo').innerHTML=ob.length?'<table><tr><th>id</th><th>최종 클래스</th><th>x</th><th>y</th><th>conf</th><th>득표 (평균 conf)</th><th>관측 (대표)</th><th>횟수</th><th>잘림</th><th>클래스</th><th>파지</th></tr>'+ob.map(o=>
+  '<tr><td>'+o.id+'</td><td>'+esc(o.name)+'</td><td>'+o.x+'</td><td>'+o.y+'</td><td>'+o.conf+'</td><td>'+vt(o)+'</td><td>'+esc(o.views.join(', '))+' <span class="muted">('+esc(o.rep_view)+')</span>'+
   (o.missed_views.length?'<br><span class="muted">미검출: '+esc(o.missed_views.join(', '))+'</span>':'')+'</td><td>'+o.n_obs+'</td><td>'+(o.edge?'<span class="warn">잘림</span>':(o.edge_any?'일부':'-'))+'</td><td>'+
-  (o.ambiguous?'<span class="warn">'+esc(o.classes.join('/'))+'</span>':'-')+'</td><td>'+(o.graspable?'<span class="ok">가능</span>':'<span class="bad">차단</span><br><span class="muted">'+esc(o.block.join('; '))+'</span>')+'</td></tr>').join('')+'</table>':'검출된 물체 없음';
+  (o.class_split?'<span class="warn">이중 검출→투표</span>':'-')+'</td><td>'+(o.graspable?'<span class="ok">가능</span>':'<span class="bad">차단</span><br><span class="muted">'+esc(o.block.join('; '))+'</span>')+'</td></tr>').join('')+'</table>':'검출된 물체 없음';
  drawMap(sc)}
 function drawMap(sc){const c=$('map'),g=c.getContext('2d'),W=c.width,H=c.height;g.clearRect(0,0,W,H);
  const cv=sc.coverage;if(!cv){$('cv').textContent='관측 범위 없음';return}
@@ -770,10 +824,16 @@ $('f').onsubmit=async ev=>{ev.preventDefault();const task=document.querySelector
  if(mode==='go'&&!confirm('실제로 로봇팔이 움직입니다 (관측 회전 + 파지). 작업대와 팔 주변이 비었습니까?'))return;
  if(mode==='scan'&&obs==='auto'&&!confirm('베이스가 회전할 수 있습니다 (파지는 안 함). 팔 주변이 비었습니까?'))return;
  $('b').disabled=true;
- if($('rt').checked&&mode==='go'&&!confirm('회전 좌표 파지 시험: 회전 자세에서 재검출한 좌표로 실제로 집습니다. 진행할까요?'))return;
- postCmd({task:task,command:cmd,mode:mode,obs:obs,confirm_go:mode!=='dry'&&$('gc').checked,confirm_rotate:$('rc').checked,
-  rot_trial:$('rt').checked&&task==='nl'&&mode!=='scan',no_image:$('ni').checked})};
-setInterval(tick,700);tick();
+ postCmd({task:task,command:cmd,mode:mode,obs:obs,confirm_go:mode!=='dry'&&$('gc').checked,confirm_rotate:$('rc').checked,no_image:$('ni').checked})};
+async function simLoad(){try{const j=await (await fetch('/api/sim')).json();
+ $('sm').innerHTML=(j.runtime?'<span class="ok">시뮬레이터 실행 가능</span>':'<span class="warn">'+esc(j.runtime_note)+'</span>')+'<br>노트북 실행: '+j.laptop_cmds.map(esc).join('<br>');
+ $('sr').textContent=j.files['RESULTS.md']||'-';$('sl').textContent=(j.agent_log||[]).join('\\n')||'-';
+ $('si').innerHTML=(j.images||[]).map(n=>'<figure><a href="/sim/'+n+'" target="_blank"><img src="/sim/'+n+'"></a><figcaption>'+esc(n)+'</figcaption></figure>').join('')}catch(e){$('sm').textContent='sim14 정보 실패: '+e}}
+async function simPost(path){const c=$('sc_cmd').value.trim();if(!c)return;$('so').textContent='...';
+ try{const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command:c})});const j=await r.json();
+  $('so').textContent=JSON.stringify(j,null,2)}catch(e){$('so').textContent='실패: '+e}}
+$('sp1').onclick=()=>simPost('/api/sim/plan');$('sp2').onclick=()=>simPost('/api/sim/run');$('sf').onsubmit=e=>{e.preventDefault();simPost('/api/sim/plan')};
+simLoad();setInterval(tick,700);tick();
 </script></body></html>"""
 
 
