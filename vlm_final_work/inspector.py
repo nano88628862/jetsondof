@@ -17,7 +17,7 @@ import cv2
 import numpy as np
 
 PLANNER_URL = os.environ.get("PLANNER_URL", "http://127.0.0.1:8765")
-TIMEOUT = float(os.environ.get("INSPECT_TIMEOUT", "60"))     # 한 물체 최대 대기 (명령당 180 초 제한 안에서)
+TIMEOUT = float(os.environ.get("INSPECT_TIMEOUT", "10"))     # 한 물체 최대 대기. 2026-12-08: 60 -> 10 (p95 6 s, 초과 = unknown)
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG_FILE = os.path.join(HERE, "log", "inspect_runs.jsonl")
 

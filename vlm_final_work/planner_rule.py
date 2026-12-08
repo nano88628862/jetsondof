@@ -94,7 +94,8 @@ def make_plan(command, objects):
     used, steps = set(), []
 
     def take(kind, n, box, pred=None):
-        cand = [o for o in pool if o["name"] == kind and o["id"] not in used and (pred is None or pred(o))]
+        cand = [o for o in pool if o["name"] == kind and o["id"] not in used and (pred is None or pred(o))
+                and o.get("defect", "none") == "none"]          # '불량' 을 말한 명령은 위 불량 분류에서 이미 처리 (여기는 정상품만)
         if n is None:
             n = len(cand)
         if n == 0 or len(cand) < n:

@@ -1,0 +1,148 @@
+{
+  "schema": 1,
+  "z_mm": 50,
+  "description": "Hover measurements. Null values are not zero. Corrections use only numeric signed X with usable provenance.",
+  "samples": [
+    {
+      "marker": 77,
+      "xyz": [
+        217,
+        16.5,
+        50
+      ],
+      "error": [
+        -4.5,
+        -1.5,
+        3
+      ],
+      "notes": "X and Y approximate photo midpoints of [-5,-4] and [-2,-1]; Z ruler ~53 mm",
+      "use_x": true
+    },
+    {
+      "marker": 83,
+      "xyz": [
+        250,
+        82.5,
+        50
+      ],
+      "error": [
+        -10,
+        0,
+        -9
+      ],
+      "notes": "Photo estimate; Y visually near zero",
+      "use_x": true
+    },
+    {
+      "marker": 88,
+      "xyz": [
+        250,
+        -82.5,
+        50
+      ],
+      "error": [
+        null,
+        null,
+        -2
+      ],
+      "notes": "XY visually close; Z ~48 mm",
+      "use_x": false
+    },
+    {
+      "marker": 67,
+      "xyz": [
+        184,
+        82.5,
+        50
+      ],
+      "error": [
+        7,
+        null,
+        null
+      ],
+      "notes": "Approximate X; Y and Z reported satisfactory",
+      "use_x": true
+    },
+    {
+      "marker": 72,
+      "xyz": [
+        184,
+        -82.5,
+        50
+      ],
+      "error": [
+        null,
+        null,
+        9
+      ],
+      "notes": "XY reported satisfactory; Z 59 mm",
+      "use_x": false
+    },
+    {
+      "marker": 59,
+      "xyz": [
+        151,
+        82.5,
+        50
+      ],
+      "error": [
+        null,
+        null,
+        null
+      ],
+      "notes": "~4 mm reported with Y reference and wording '\uc55e\uc12c'; sign and direction unconfirmed",
+      "use_x": false
+    },
+    {
+      "marker": 64,
+      "xyz": [
+        151,
+        -82.5,
+        50
+      ],
+      "error": [
+        -4,
+        null,
+        11
+      ],
+      "notes": "X read as ~4 mm short; Y visually satisfactory; Z 61 mm",
+      "use_x": true
+    }
+  ],
+  "triangles": [
+    [
+      64,
+      77,
+      83
+    ],
+    [
+      64,
+      83,
+      67
+    ]
+  ],
+  "gain": 0.5,
+  "max_correction_mm": 5,
+  "z_triangles": [
+    [
+      77,
+      64,
+      72
+    ],
+    [
+      77,
+      72,
+      88
+    ],
+    [
+      77,
+      88,
+      83
+    ],
+    [
+      77,
+      83,
+      64
+    ]
+  ]
+}

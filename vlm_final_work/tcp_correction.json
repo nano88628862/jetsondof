@@ -1,0 +1,8 @@
+{
+ "_note": "TCP 위치 보정 (tcp_correction.py). 측정은 Z=50 mm 호버 7 마커뿐. 실제 파지 높이에서 실물로 확인한 위치만 verified_points 에 넣고 enabled true. 끄기: enabled false (재시작 불필요) 또는 VLM_TCP_CORR=0",
+ "enabled": false,
+ "verified_points": [],
+ "_note_points": "예: [{\"label\": \"Vita 500\", \"axes\": \"xz\", \"obj_xy\": [200, 40], \"radius_mm\": 25, \"note\": \"grasp-check ON/OFF 비교 날짜\"}]. 큐브 Z 는 파지 높이 8 mm 가 작업대 하한 5 mm 에 가까워 아래 보정이 거부될 수 있음 (거부되면 기존 경로)",
+ "axes": "xz",
+ "samples_file": "tools/tcp_hover_samples.json"
+}

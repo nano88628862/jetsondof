@@ -52,7 +52,7 @@ from validator import validate, mentioned_classes  # noqa: E402
 from web_view import WebView, TeeStdout  # noqa: E402
 
 PLANNER_URL = RC.PLANNER_URL                     # http://127.0.0.1:8765 (역방향 터널)
-PLANNER_TIMEOUT = 60
+PLANNER_TIMEOUT = float(os.environ.get("PLANNER_TIMEOUT", "20"))   # 초. 2026-12-08: 60 -> 20 (Gemini p95 7 s, 20 s 초과 157 회 중 2 회 -> 규칙 계획기 대체)
 MAX_CMD_LEN = 200
 LOOK_TOL = 3.0                                   # run_command 와 같은 기준 (도)
 
@@ -70,6 +70,67 @@ def describe_steps(plan, objects, boxes):
             out.append(u"%d. id %s %s (%s, %s) mm -> %s 박스 %s" % (i + 1, o["id"], o["name"], o["x"], o["y"],
                                                                  st.get("box"), list(boxes.get(st.get("box"), ()))))
     return out
+
+
+KO_NAME = {"Vita 500": u"비타500", "battery": u"건전지", "cube": u"큐브", "eraser": u"지우개", "paper cup": u"종이컵",
+           "table tennis ball": u"탁구공"}
+KO_SUB = {"vita": u"비타500", "cup": u"종이컵", "ball": u"탁구공", "cube": u"큐브"}
+BOX_KO = {"left": u"왼쪽 박스", "right": u"오른쪽 박스", "center": u"가운데 박스"}
+
+
+def ko_name(label):
+    base, _, sub = (label or u"").partition(":")
+    if base == "defective item":
+        return u"불량 " + KO_SUB.get(sub, u"물체")
+    return KO_NAME.get(base, label or u"?")
+
+
+def result_sentence(st):
+    """R5 최종 결과 문장: 실행기의 실제 결과 (exec.tasks 상태) 만 쓴다. 계획 · Gemini 문장은 쓰지 않음.
+    성공 = 실제 구동에서 '완료' (놓은 뒤 원래 자리 비었음 확인) 또는 '들고 정지' (파지 확인). 미확인 · Dry-run 은 성공 아님"""
+    if not st:
+        return None
+    go = st.get("mode") == "go"
+    ok, dry, unv, fail, hold, cut = [], [], [], [], [], []
+    for t in st.get("tasks") or []:
+        state = t.get("state")
+        if state == u"대상 아님":
+            continue
+        name = ko_name(t.get("label") or t.get("target"))
+        box = t.get("box")
+        to = (u"%s 집어 들고 정지" % name) if box in (None, "none") else (u"%s → %s" % (name, BOX_KO.get(box, box)))
+        why = (t.get("detail") or u"").replace(u"\n", u" ")
+        why = (u" (%s)" % (why[:60] + (u"…" if len(why) > 60 else u""))) if why else u""
+        if go and state in (u"완료", u"들고 정지"):
+            ok.append(to)
+        elif state == u"dry 통과":
+            dry.append(to)
+        elif state == u"미확인":
+            unv.append(to)
+        elif state == u"실패":
+            fail.append(name + why)
+        elif state in (u"보류", u"차단", u"경로 막힘"):
+            hold.append(name + why)
+        else:                                                     # 시간 초과 · 정지 · 중단 · 센서 오류 · 진행 중 끊김
+            cut.append(u"%s (%s)" % (name, state))
+    parts = []
+    if ok:
+        parts.append(u"성공 %d: %s (놓은 뒤 원래 자리 비었음 확인)" % (len(ok), u", ".join(ok)))
+    if dry:
+        parts.append(u"Dry-run 사전 점검 통과 %d (실제로 옮기지 않음): %s" % (len(dry), u", ".join(dry)))
+    if unv:
+        parts.append(u"미확인 %d (놓았지만 원래 자리 확인 못 함 - 성공으로 세지 않음): %s" % (len(unv), u", ".join(unv)))
+    if fail:
+        parts.append(u"실패 %d: %s" % (len(fail), u", ".join(fail)))
+    if hold:
+        parts.append(u"보류 %d (파지 안 함): %s" % (len(hold), u", ".join(hold)))
+    if cut:
+        parts.append(u"중단 %d: %s" % (len(cut), u", ".join(cut)))
+    if st.get("result") in ("timeout", "stopped", "aborted", "sensor_error", "error") and st.get("reason"):
+        parts.append(u"작업 중단 사유: %s" % st["reason"])
+    if not parts:
+        parts.append(u"처리한 물체 없음" + (u" (%s)" % st["reason"] if st.get("reason") else u""))
+    return (u"결과 (%s): " % (u"실제 구동" if go else u"Dry-run, 모터 없음")) + u" / ".join(parts)
 
 
 MODES = ("dry", "scan", "go")                    # dry = 모터 없음 (사전 점검까지), scan = 베이스 회전 관측 · 통합 · 계획까지
@@ -135,6 +196,7 @@ class State(object):
         self.arm = {}
         self.scan = None                         # 마지막 다중 관측 통합 결과 (객체 목록 · 관측 범위 · 시간)
         self.views = {}                          # 서보 1 각도 -> 마지막 촬영 (YOLO 표시 JPEG, 시각, 검출 수)
+        self.pending_clarify = None              # R6: 마지막 자연어 명령이 되묻기 (clarify) 로 끝났을 때만 {job_id, command, question, t}
         self.view_seq = 0
 
     def snapshot(self):
@@ -145,7 +207,17 @@ class State(object):
             return {"busy": self.busy, "stage": self.stage, "current": self.current, "last": self.last,
                     "history": list(self.history), "planner": self.planner, "camera": self.camera, "arm": self.arm,
                     "scan": self.scan, "views": views, "yolo_model": _vision().YOLO_MODEL, "yolo_engine": _vision().YOLO_ENGINE,
-                    "elapsed_s": elapsed, "time_limit_s": RX.JOB_TIME_LIMIT, "path_mode": RX.PATH_MODE}
+                    "elapsed_s": elapsed, "time_limit_s": RX.JOB_TIME_LIMIT, "path_mode": RX.PATH_MODE,
+                    "pending_clarify": pending_view(self.pending_clarify)}
+
+
+CLARIFY_TTL_S = 300.0                            # 되묻기 답변 유효 시간 (초). 지나면 전체 명령을 다시 입력
+
+
+def pending_view(pc):
+    if not pc or time.time() - pc["t"] > CLARIFY_TTL_S:
+        return None
+    return {"job_id": pc["job_id"], "command": pc["command"], "question": pc["question"]}
 
 
 ST = State()
@@ -297,6 +369,7 @@ class Worker(threading.Thread):
         t0 = time.time()
         res = job
         res["_t0"] = t0                                          # 명령 시작 (계획 · 관측 시간 포함한 180 초 예산 기준)
+        res.setdefault("_m0", time.monotonic())                  # 경과 시간 기록용 (시계 변경 영향 없음)
         try:
             self._pipeline(res)
         except SystemExit as e:                                  # 기존 함수의 sys.exit (ROI 오류 등)
@@ -304,15 +377,20 @@ class Worker(threading.Thread):
         except Exception as e:
             res["error"] = u"%s: %s" % (type(e).__name__, e)
             traceback.print_exc()
-        res["total_s"] = round(time.time() - t0, 2)
+        res["total_s"] = round(time.monotonic() - res["_m0"], 2)   # 접수 -> 결과 표시 (monotonic)
         res["stage"] = u"완료" if not res.get("error") else u"오류"
         print(u"[작업 %d] %s (%.1fs)%s" % (res["job_id"], res["stage"], res["total_s"],
                                           (" - " + res["error"]) if res.get("error") else ""))
+        plan = res.get("plan") if isinstance(res.get("plan"), dict) else {}
         with ST.lock:
             ST.last = res
             ST.current = None
             ST.busy = False
             ST.stage = u"대기"
+            # R6: 자연어 명령이 오류 없이 되묻기로 끝났을 때만 다음 답변과 이을 수 있게 기억. 그 밖의 종료는 기억 없음
+            ST.pending_clarify = (dict(job_id=res["job_id"], command=res["command"], question=plan.get("message") or u"",
+                                       t=time.time())
+                                  if res.get("task") == "nl" and plan.get("status") == "clarify" and not res.get("error") else None)
             ST.history.appendleft({"job_id": res["job_id"], "command": res["command"], "mode": res["mode"],
                                    "level": res.get("level"), "status": (res.get("plan") or {}).get("status"),
                                    "error": res.get("error"), "total_s": res["total_s"]})
@@ -365,7 +443,8 @@ class Worker(threading.Thread):
                        rounds_done=max([v.get("round", 1) for v in views] or [0]),
                        views=[dict(name=v["name"], s1=v["s1"], n=len(v["dets"]), t_move=v.get("t_move"),
                                    t_total=v.get("t_total"), round=v.get("round", 1)) for v in views],
-                       objects=fused["objects"], coverage=fused["coverage"])
+                       objects=fused["objects"], coverage=fused["coverage"],
+                       skipped=getattr(sc, "skipped", []))                # 물체 근접으로 건너뛴 회전 시점 (미관측 구역)
         res["scan"] = summary
         res.setdefault("timing", {})["scan_s"] = summary["t_total"]
         with ST.lock:
@@ -423,11 +502,12 @@ class Worker(threading.Thread):
             return
         st = self.make_executor(res, "L2").run_l2(scene=scene)
         res["exec"] = st
+        res["result_text"] = result_sentence(st)
         if st["result"] != "ok":
             res["error"] = u"%s: %s" % ({"stopped": u"정지", "aborted": u"안전 중단", "partial": u"일부 실패"}.get(st["result"], st["result"]),
                                        st["reason"])
         RC.log_run({"t": time.time(), "src": "command_web", "task": "l2", "mode": res["mode"], "obs": res["obs"],
-                    "go": res["mode"] == "go", "exec": st, "roi": self.roi_state})
+                    "go": res["mode"] == "go", "exec": st, "roi": self.roi_state, "result_text": res.get("result_text")})
 
     def _pipeline(self, res):
         t_job = time.time()
@@ -445,12 +525,31 @@ class Worker(threading.Thread):
                                % (self.arm.LOOK, pe[1], pe[0]))
         # 2. 관측 (run_command.observe_roi 그대로: HM.observe + ROI)
         set_stage(u"YOLO 관측")
+        t_obs = time.monotonic()
         rows = RX.vote_observe(self.ctx, a)                    # LOOK 3 장 투표 (클래스 다수결 · 좌표 중앙값)
+        res.setdefault("timing", {})["look_obs_s"] = round(time.monotonic() - t_obs, 2)
         if rows is None:                                       # 카메라 프레임 없음 -> 물체 없음 으로 계획하지 않는다
             raise RuntimeError(u"카메라 프레임을 얻지 못함 (USB 끊김 등) -> 관측 실패. 카메라 연결 확인 후 서버 재시작")
         objects = RC.scene_of(rows)
-        if VB.wants_inspect(cmd) and rows:                    # L5: 상태 · 불량을 묻는 명령 -> VLM 검사기 (inspector)
+        # 자동 다중 관측: L4 형 명령, 또는 L3 대상이 LOOK 에 없음 · 잘림 · 모호
+        why = None
+        if res["obs"] == "auto":
+            wanted = mentioned_classes(cmd)
+            hits = [r for r in rows or [] if RC.base_name(r[1]) in wanted]
+            amb = [c for c in look_ambiguous(rows) if set(c) & wanted]
+            if needs_full_scan(cmd):
+                why = u"L4 형 명령 (수량 · 순서 · 조건 · 제외 · 전체)"
+            elif wanted and not hits:
+                why = u"LOOK 에서 대상 (%s) 미검출" % ", ".join(sorted(wanted))
+            elif wanted and all(r[5].get("edge") for r in hits):
+                why = u"대상이 LOOK 화면 가장자리에 잘림"
+            elif amb:
+                why = u"LOOK 에서 클래스 모호 (%s)" % " / ".join(amb[0])
+        if VB.wants_inspect(cmd) and rows and why:            # 2026-12-08 I3: 통합 관측 장면으로 통째로 바뀌므로 LOOK 사전 검사 결과는
+            res["inspect_skipped"] = u"통합 관측 장면 사용 (%s) - LOOK 사전 검사 생략" % why   # 쓰이지 않음 (Gemini 2~3 회, 4~6 s 절약)
+        elif VB.wants_inspect(cmd) and rows:                  # L5: 상태 · 불량을 묻는 명령 -> VLM 검사기 (inspector)
             set_stage(u"VLM 검사 (정상 · 불량)")
+            t_in = time.monotonic()
             try:
                 ext = RC.inspect_rows(rows, self.cap, self.det, self.classes, cmd, "auto")
                 objects = RC.scene_of(rows, ext)
@@ -458,6 +557,7 @@ class Worker(threading.Thread):
                                   for e in ext]
             except Exception as e:
                 res["inspect_error"] = u"%s: %s" % (type(e).__name__, e)
+            res.setdefault("timing", {})["inspect_s"] = round(time.monotonic() - t_in, 2)
         for o, r in zip(objects, rows or []):
             info = r[5] or {}
             o.setdefault("h", float(r[2]["h"]))
@@ -476,20 +576,7 @@ class Worker(threading.Thread):
         set_stage(u"장면 %d개" % len(objects), objects=objects, roi=self.roi_state)
         img = None if res.get("no_image") else RC.jpeg_b64(self.cap)
         res["scene_source"] = u"LOOK 한 장"
-        # 2-1. 자동 다중 관측: L4 형 명령, 또는 L3 대상이 LOOK 에 없음 · 잘림 · 모호
-        why = None
-        if res["obs"] == "auto":
-            wanted = mentioned_classes(cmd)
-            hits = [r for r in rows or [] if RC.base_name(r[1]) in wanted]
-            amb = [c for c in look_ambiguous(rows) if set(c) & wanted]
-            if needs_full_scan(cmd):
-                why = u"L4 형 명령 (수량 · 순서 · 조건 · 제외 · 전체)"
-            elif wanted and not hits:
-                why = u"LOOK 에서 대상 (%s) 미검출" % ", ".join(sorted(wanted))
-            elif wanted and all(r[5].get("edge") for r in hits):
-                why = u"대상이 LOOK 화면 가장자리에 잘림"
-            elif amb:
-                why = u"LOOK 에서 클래스 모호 (%s)" % " / ".join(amb[0])
+        # 2-1. 자동 다중 관측 판단 (I3: 검사 앞으로 옮김 - 이 판단은 YOLO 행 · 명령만 쓰고 검사 결과는 쓰지 않는다)
         if why and not res["motion"]:
             res["scan_note"] = u"추가 관측 필요 (%s) - Dry-run 은 회전하지 않으므로 LOOK 통합 장면만 사용" % why
             s = self.run_scan(res, [MV.LOOK_S1], rounds=MV.SCAN_ROUNDS)   # 회전 없이 LOOK 만 통합: 클래스 모호 · 잘림 · 파지 차단 표시 유지
@@ -515,6 +602,7 @@ class Worker(threading.Thread):
             set_stage(u"통합 장면 %d개" % len(objects), objects=objects)
         # 3. 계획 + 검증 (실패 시 이유를 붙여 한 번만 다시 - run_command 와 같음)
         set_stage(u"계획기 요청 (%s)" % (ST.planner.get("model") or "?"))
+        t_plan = time.monotonic()
         out, err = ask_planner(cmd, objects, boxes, img)
         res["planner_source"] = u"gemini"
         if err:                                                # 네트워크 · 서버 · 시간 초과 -> 팀 규칙 계획기 (planner_rule)
@@ -537,13 +625,15 @@ class Worker(threading.Thread):
             errs = validate(plan, objects, boxes, cmd)
             res["retried"] = True
             res["planner_latency_s"] = round((res["planner_latency_s"] or 0) + (out.get("latency_s") or 0), 2)
+        res.setdefault("timing", {})["plan_wall_s"] = round(time.monotonic() - t_plan, 2)   # 계획 요청 + 재요청 + 검증 (대기 포함)
         res.update(plan=plan, validation_errors=errs,
                    level=("L5" if (VB.wants_inspect(cmd) and level_of(plan) != "-") else level_of(plan)),
                    steps_desc=describe_steps(plan, objects, boxes) if not errs else [])
         res.setdefault("timing", {})["planner_s"] = res["planner_latency_s"]
         rec = {"t": time.time(), "src": "command_web", "command": cmd, "objects": objects, "plan": plan,
                "errors": errs, "latency_s": res["planner_latency_s"], "go": False, "mode": mode, "obs": res["obs"],
-               "scene_source": res["scene_source"], "image": HM.OUT_IMG, "roi": self.roi_state, "model": res.get("model")}
+               "scene_source": res["scene_source"], "image": HM.OUT_IMG, "roi": self.roi_state, "model": res.get("model"),
+               "planner_source": res.get("planner_source"), "retried": res.get("retried"), "reply": res.get("reply")}      # Gemini 실패 사유 (rule 대체 시)
         # 4. 실행: validator 를 통과한 ok 계획만 공통 실행기로 (dry = 사전 점검까지, go = 실제 구동, scan = 계획까지)
         if errs:
             res["error"] = u"검증 실패 (실행 안 함): " + "; ".join(errs)
@@ -553,14 +643,20 @@ class Worker(threading.Thread):
             set_stage(u"Scan-only: 관측 · 계획 · 검증까지 (파지 안 함)")
         else:
             set_stage(u"실행기: %s" % mode)
+            t_exec = time.monotonic()
             st = self.make_executor(res, res["level"]).run_steps(plan["steps"], exec_objects)
+            res["timing"]["exec_s"] = round(time.monotonic() - t_exec, 2)              # 파지 · 분류 · 결과 확인 (물체별은 exec.tasks[].t_s)
             res["exec"] = st
             rec["exec"] = st
+            res["result_text"] = rec["result_text"] = result_sentence(st)      # R5: 실제 결과만으로 만든 최종 문장
             rec["go"] = mode == "go"
             if st["result"] != "ok":
                 res["error"] = u"%s: %s" % ({"stopped": u"정지", "aborted": u"안전 중단", "partial": u"일부 실패"}.get(st["result"], st["result"]),
                                            st["reason"])
         res["timing"]["pipeline_s"] = round(time.time() - t_job, 2)
+        res["timing"]["elapsed_s"] = round(time.monotonic() - res.get("_m0", time.monotonic()), 2)  # 명령 접수 -> 결과 (대기열 포함)
+        rec["timing"] = dict(res["timing"])
+        rec["inspect_skipped"] = res.get("inspect_skipped")
         RC.log_run(rec)
 
 
@@ -598,6 +694,14 @@ def handle_command(body):
     elif not isinstance(cmd, str) or not cmd.strip():
         return 400, {"error": u"명령이 비어 있음"}
     cmd = " ".join(cmd.split())                          # 줄바꿈 · 연속 공백 정리 (문자열로만 다룸)
+    reply = None
+    if task == "nl" and req.get("reply_to") is not None:  # R6: 되묻기 답변 -> 원래 명령 + 답변 (같은 계획 · 검증 · 안전 경로)
+        with ST.lock:
+            pc = pending_view(ST.pending_clarify)
+        if not pc or pc["job_id"] != req.get("reply_to"):
+            return 409, {"error": u"답변할 질문이 없음 (만료 · 취소 · 다른 명령 뒤). 전체 명령을 다시 입력하세요"}
+        reply = {"job_id": pc["job_id"], "command": pc["command"], "question": pc["question"], "answer": cmd}
+        cmd = u"%s %s" % (pc["command"], cmd)
     if len(cmd) > MAX_CMD_LEN:
         return 400, {"error": u"명령이 너무 김 (%d자 이하)" % MAX_CMD_LEN}
     # 모터 권한: 관측 버튼은 이동이 필요하면, 명령은 scan / go 일 때. 서버 --allow-go + 화면 '실제 구동 활성화' 둘 다 필요
@@ -617,14 +721,17 @@ def handle_command(body):
             return 409, {"error": u"이전 명령 처리 중 - 끝난 뒤 다시 보내세요", "job_id": (ST.current or {}).get("job_id")}
         if not ST.camera.get("ok"):
             return 503, {"error": u"카메라 준비 안 됨: %s" % ST.camera.get("msg")}
+        if reply is not None and (pending_view(ST.pending_clarify) or {}).get("job_id") != reply["job_id"]:
+            return 409, {"error": u"답변할 질문이 없음 (방금 취소 · 만료됨). 전체 명령을 다시 입력하세요"}
+        ST.pending_clarify = None                          # 어떤 작업이든 접수되면 이전 질문은 끝 (다시 쓰지 않음)
         ST.busy = True
         ST.job_seq += 1
         ST.stop = threading.Event()
-        job = {"job_id": ST.job_seq, "command": cmd, "mode": mode, "task": task, "obs": obs, "s1": s1,
+        job = {"job_id": ST.job_seq, "command": cmd, "mode": mode, "task": task, "obs": obs, "s1": s1, "_m0": time.monotonic(),
                "motion": bool(motion), "confirm_rotate": req.get("confirm_rotate") is True,
                "no_image": bool(req.get("no_image")),
                "t": time.strftime("%H:%M:%S"), "stage": u"대기열", "objects": None, "plan": None,
-               "validation_errors": None, "error": None, "exec": None, "_stop": ST.stop}
+               "validation_errors": None, "error": None, "exec": None, "_stop": ST.stop, "reply": reply}
         ST.current = job
         ST.stage = u"대기열"
     JOBS.put(job)
@@ -638,6 +745,7 @@ def handle_stop():
         if not ST.busy or ST.stop is None:
             return 409, {"error": u"진행 중인 작업 없음"}
         ST.stop.set()
+        ST.pending_clarify = None
         jid = (ST.current or {}).get("job_id")
     print(u"[작업 %s] 정지 요청" % jid)
     return 200, {"stopping": True, "job_id": jid}
@@ -665,6 +773,10 @@ def make_route(web, args):
             return j(*handle_command(body))
         if method == "POST" and path == "/api/stop":
             return j(*handle_stop())
+        if method == "POST" and path == "/api/clarify/cancel":       # R6: 되묻기 취소 (이전 명령 정보 버림)
+            with ST.lock:
+                ST.pending_clarify = None
+            return j(200, {"cancelled": True})
         if method == "GET" and path == "/api/sim":
             return j(200, VB.sim_info())
         if method == "GET" and path.startswith("/sim/"):
@@ -758,10 +870,12 @@ canvas#map{width:100%;max-width:520px;background:#0b0d11;border:1px solid var(--
 <label id="gol"><input type="radio" name="m" value="go" id="go" disabled> Real-run (실제 파지)</label>
 <label><input type="checkbox" id="ni"> 영상 없이</label></div>
 <div class="modes" id="gob" style="display:none;flex-wrap:wrap"><label style="color:var(--warn)"><input type="checkbox" id="gc"> 실제 구동 활성화 (작업대 정리 · 손 치움 확인)</label>
-<label style="color:var(--warn)"><input type="checkbox" id="rc"> 회전 경로 확인 (로봇 앞 15 cm 안 · 높이 5 cm 넘는 물체 없음 - 카메라 사각지대)</label></div>
+<label style="color:var(--warn)"><input type="checkbox" id="rc" checked> 회전 경로 확인 (로봇 앞 15 cm 안 · 높이 5 cm 넘는 물체 없음 - 카메라 사각지대)</label></div>
+<div id="cq" class="stage" style="display:none;border:1px solid var(--warn)"><b style="color:var(--warn)">되묻기</b> <span id="cqq"></span><br><span class="muted">원래 명령: <span id="cqc"></span></span><br>
+<label><input type="checkbox" id="ra" checked> 다음 입력을 이 질문의 답변으로 보냄 (원래 명령 + 답변으로 다시 계획 · 검증)</label> <button type="button" id="cx">질문 취소</button></div>
 <div class="stage" id="st"></div><div class="err" id="fe"></div></div>
 <div class="card"><h2>통합 객체 목록</h2><div id="fo" class="muted tbl">-</div></div>
-<div class="card"><h2>실행 진행 (파지 · 이동 · 분류)</h2><div id="ex" class="muted">-</div></div>
+<div class="card"><h2>실행 진행 (파지 · 이동 · 분류)</h2><div id="rt" style="display:none;margin-bottom:6px"></div><div id="ex" class="muted">-</div></div>
 <div class="card"><h2>검출 객체</h2><div id="ob" class="muted">-</div></div>
 <div class="card"><h2>JSON 작업 계획</h2><div id="pm" class="muted"></div><pre id="pj">-</pre><div id="sd"></div></div>
 <div class="card"><h2>오류</h2><div id="er" class="muted">없음</div></div>
@@ -774,7 +888,7 @@ canvas#map{width:100%;max-width:520px;background:#0b0d11;border:1px solid var(--
 <div id="si" class="gal" style="grid-template-columns:repeat(4,minmax(0,1fr))"></div><pre id="sl" style="max-height:200px;margin-top:6px">-</pre></details></div>
 </section></main>
 <script>
-const $=id=>document.getElementById(id);let busy=false,sending=false;
+const $=id=>document.getElementById(id);let busy=false,sending=false,pend=null;
 function esc(s){return String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
 function pill(el,cls,txt){el.className='pill '+cls;el.textContent=txt}
 function render(s){
@@ -790,6 +904,9 @@ function render(s){
  const sv=(s.arm&&s.arm.servo)||null;pill($('ag'),sv?(Math.abs(sv[0]-90)<=3?'ok':'warn'):'',sv?('서보1 '+sv[0]+'° '+({110:'BASE_LEFT',90:'LOOK',70:'BASE_RIGHT'}[Math.round(sv[0]/10)*10]||'')):'각도 ?');
  renderScan(s);
  const r=s.current||s.last;
+ pend=s.pending_clarify||null;$('cq').style.display=pend?'':'none';
+ if(pend){$('cqq').textContent=pend.question||'(질문 없음)';$('cqc').textContent=pend.command}
+ $('rt').style.display=(r&&r.result_text)?'':'none';$('rt').innerHTML=(r&&r.result_text)?'<b>'+esc(r.result_text)+'</b>':'';
  const x=r&&r.exec;if(x){const col={'완료':'ok','dry 통과':'ok','들고 정지':'ok','완료(확인 못 함)':'warn','중단':'bad','실패':'bad','차단':'warn','재시도':'warn','정지':'warn','대상 아님':''};
   $('ex').className='';$('ex').innerHTML='<div>'+esc(x.level)+' · <b>'+(x.mode==='go'?'실제 구동':'Dry-run')+'</b> · '+esc(x.phase)+(x.result?(' · 결과 <b>'+esc(x.result)+'</b>'):'')+'</div>'+
   (x.reason?'<div class="err">'+esc(x.reason)+'</div>':'')+(x.tasks.length?'<table><tr><th>#</th><th>대상</th><th>상자</th><th>좌표</th><th>상태</th></tr>'+x.tasks.map(t=>'<tr><td>'+t.i+'</td><td>'+esc(t.label||t.target)+'</td><td>'+esc(t.box)+'</td><td>'+esc((t.xy||t.plan_xy||[]).join(', '))+'</td><td><span class="'+(col[t.state]||'')+'">'+esc(t.state)+'</span>'+(t.attempt>1?' ('+t.attempt+'회차)':'')+
@@ -853,6 +970,7 @@ document.querySelectorAll('.btns button').forEach(b=>b.onclick=()=>{const t=b.da
 async function tick(){try{render(await (await fetch('/api/state')).json())}catch(e){pill($('bz'),'bad','서버 연결 끊김')}}
 $('gc').onchange=()=>{if(!$('gc').checked)document.querySelector('input[name=m][value=dry]').checked=true;tick()};
 $('sp').onclick=async()=>{try{await fetch('/api/stop',{method:'POST'})}catch(e){}tick()};
+$('cx').onclick=async()=>{try{await fetch('/api/clarify/cancel',{method:'POST'})}catch(e){}tick()};
 document.querySelectorAll('input[name=t]').forEach(e=>e.onchange=()=>{$('c').disabled=e.value==='l2'&&e.checked});
 $('f').onsubmit=async ev=>{ev.preventDefault();const task=document.querySelector('input[name=t]:checked').value;
  const cmd=$('c').value.trim();if((task==='nl'&&!cmd)||busy||sending)return;
@@ -860,7 +978,9 @@ $('f').onsubmit=async ev=>{ev.preventDefault();const task=document.querySelector
  if(mode==='go'&&!confirm('실제로 로봇팔이 움직입니다 (관측 회전 + 파지). 작업대와 팔 주변이 비었습니까?'))return;
  if(mode==='scan'&&obs==='auto'&&!confirm('베이스가 회전할 수 있습니다 (파지는 안 함). 팔 주변이 비었습니까?'))return;
  $('b').disabled=true;
- postCmd({task:task,command:cmd,mode:mode,obs:obs,confirm_go:mode!=='dry'&&$('gc').checked,confirm_rotate:$('rc').checked,no_image:$('ni').checked})};
+ const body={task:task,command:cmd,mode:mode,obs:obs,confirm_go:mode!=='dry'&&$('gc').checked,confirm_rotate:$('rc').checked,no_image:$('ni').checked};
+ if(task==='nl'&&pend&&$('ra').checked)body.reply_to=pend.job_id;
+ postCmd(body)};
 async function simLoad(){try{const j=await (await fetch('/api/sim')).json();
  $('sm').innerHTML=(j.runtime?'<span class="ok">시뮬레이터 실행 가능</span>':'<span class="warn">'+esc(j.runtime_note)+'</span>')+'<br>노트북 실행: '+j.laptop_cmds.map(esc).join('<br>');
  $('sr').textContent=j.files['RESULTS.md']||'-';$('sl').textContent=(j.agent_log||[]).join('\\n')||'-';

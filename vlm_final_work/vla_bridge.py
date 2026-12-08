@@ -73,11 +73,11 @@ def label_of_v2(d, img, H, info=None):
     except Exception as e:                                 # 영상 · 특징 계산 실패 -> 기존 규칙
         print("  [불량 v2] 실패 -> 기존 규칙: %s" % e)
         return _ORIG_LABEL_OF(d, img, H, info)
-    if sub == "unknown":                                   # v2 가 확신 못 함 -> 팀 기존 규칙 (v1, 통합 전 기본값)
-        lab = _ORIG_LABEL_OF(d, img, H, info)              # 높이 0 · 파지 차단 대신 짝 정상품 파라미터를 쓴다
-        if info is not None:
-            info["rule"] = "v1 (v2 불확실)"
-        return lab
+    if sub == "unknown":                                   # v2 가 확신 못 함 -> unknown 그대로 (2026-12-08: v1 이 억지로 고르면
+        if info is not None:                               #   컵 -> 공 · 비타, 큐브 -> 공 오분류. 다른 시점 투표 · 파지 직전 Gemini 로 정함)
+            info.update({k: v for k, v in f.items() if v is not None})
+            info["sub"], info["rule"] = "unknown", "v2 불확실"
+        return "%s:unknown" % d.name
     if info is not None:
         info.update({k: v for k, v in f.items() if v is not None})
         info["sub"], info["rule"] = sub, "v2"
@@ -86,7 +86,7 @@ def label_of_v2(d, img, H, info=None):
 
 def install_defect_v2():
     HM.label_of = label_of_v2
-    print("[불량 v2] defect_rules_v2 사용 (v2 불확실 -> 팀 기존 규칙 v1)")
+    print("[불량 v2] defect_rules_v2 사용 (불확실 -> unknown: 시점 투표 · 파지 직전 Gemini)")
 
 
 def unknown_subtype(label):

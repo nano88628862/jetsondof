@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.chdir(HERE)
 import homography_move as HM  # noqa: E402
 import robot_executor as RE  # noqa: E402
+RE.RECOVER_MOVED = False                                  # 이 시험은 이동 복구 (C2) 이전의 기존 동작을 확인 (복구는 tests/test_recover_moved.py)
 import validator as VAL  # noqa: E402
 from _fixtures import FakeArm, ctx_of, row, LOOK  # noqa: E402
 

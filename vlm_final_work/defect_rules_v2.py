@@ -19,8 +19,28 @@ unknown 은 파지 프로파일을 고르지 않는다 (inspector.fuse -> grasp_
 import cv2
 import numpy as np
 
-V2_RULES = {"ball_vivid_max": 0.02, "ball_white_min": 0.35, "cube_round_white_max": 0.35}
-SUBTYPES = ("vita", "ball", "cube", "unknown")
+V2_RULES = {"ball_vivid_max": 0.02, "ball_white_min": 0.35, "cube_round_white_max": 0.35,
+            # 2026-12-08 추가 (실제 손목 카메라 원본 49 장, 사람이 입력한 불량 종류 = 정답, tools/defect_eval.py)
+            #   긴 직선 (bbox 짧은 변의 35 % 이상, Hough): 큐브 대부분 5~15 / 컵 0~4 / 공 0 / 비타 0~2 -> 직선 모서리 = 큐브
+            #   bbox 전체 흰색 (S < 45, V >= 150): 비타 0.16~0.30 / 컵 대부분 0.43~0.71 (줄무늬 흰 바탕) -> 비타 규칙보다 먼저 컵
+            #   (컵 안쪽 그늘 때문에 어두움 0.37~0.59 로 비타 규칙에 걸리던 것을 막음. 비타 10 장은 흰색 0.30 이하라 영향 없음)
+            "cube_lines_min": 5, "cup_white_min": 0.40, "cup_lines_max": 4}
+SUBTYPES = ("vita", "ball", "cup", "cube", "unknown")
+
+
+def shape_feats(img, box):
+    """(bbox 전체 흰색 비율, 긴 직선 개수). 부분만 보여도 쓸 수 있는 국소 특징 (전체 윤곽 · 원형도 불필요)"""
+    H0, W0 = img.shape[:2]
+    x1, y1, x2, y2 = [int(round(float(v))) for v in box[:4]]
+    x1, y1, x2, y2 = max(0, x1), max(0, y1), min(W0, x2), min(H0, y2)
+    roi = img[y1:y2, x1:x2]
+    if roi.size == 0 or min(roi.shape[:2]) < 8:
+        return 0.0, 0
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    white = float(((hsv[..., 1] < 45) & (hsv[..., 2] >= 150)).mean())
+    e = cv2.Canny(cv2.GaussianBlur(cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY), (5, 5), 0), 60, 150)
+    L = cv2.HoughLinesP(e, 1, np.pi / 180, 40, minLineLength=int(0.35 * min(roi.shape[:2])), maxLineGap=6)
+    return white, 0 if L is None else int(len(L))
 
 
 def color_fracs(img, box):
@@ -43,6 +63,11 @@ def classify(f, R=None, rules=None):
     """특징 dict (width, brown, dark, vivid, white, round) -> vita / ball / cube / unknown.
     R: homography_move.DEFECT_RULES (brown_frac, dark_frac, cube_vivid_min, cube_round_max, ball_w_max)"""
     rules = dict(V2_RULES, **(rules or {}))
+    if f.get("lines") is not None and f["lines"] >= rules["cube_lines_min"]:
+        return "cube"                                          # 직선 모서리 (흰 테이프 · 얼룩 큐브도)
+    if f.get("white_all") is not None and f["white_all"] >= rules["cup_white_min"] and f.get("lines", 0) <= rules["cup_lines_max"]             and not (f["vivid"] < rules["ball_vivid_max"] and f["white"] >= rules["ball_white_min"]
+                     and (f.get("width") is None or f["width"] <= R["ball_w_max"])):
+        return "cup"                                           # 흰 바탕 줄무늬 컵 (공 조건이면 공 우선)
     if f["brown"] >= R["brown_frac"] or f["dark"] >= R["dark_frac"]:
         return "vita"
     if f["vivid"] >= R["cube_vivid_min"]:
@@ -64,7 +89,8 @@ def subtype(img, box, H, HM=None):
     R = HM.DEFECT_RULES
     width, brown, dark = HM.defect_features(img, box, H)[:3]
     white, vivid = color_fracs(img, box)
-    f = dict(width=width, brown=brown, dark=dark, vivid=vivid, white=white, round=None)
+    white_all, lines = shape_feats(img, box)
+    f = dict(width=width, brown=brown, dark=dark, vivid=vivid, white=white, round=None, white_all=white_all, lines=lines)
     if not (brown >= R["brown_frac"] or dark >= R["dark_frac"] or vivid >= R["cube_vivid_min"]
             or (vivid < V2_RULES["ball_vivid_max"] and white >= V2_RULES["ball_white_min"])):
         f["round"] = HM.defect_shape(img, box)[1]

@@ -69,6 +69,7 @@ EDGE_W = 0.3                 # 심한 잘림 (귀퉁이 · 좌우 추정 오차 
 AMBIG_RATIO = 0.5            # 2 위 가중 점수 > 1 위 x 이 비율 -> 클래스 충돌 (파지 전 보류)
 DUP_LOOSE_IOU = 0.3          # 잘린 상자가 낀 같은 장 이중 검출: IoU 이 이상 + 작은 상자 중심이 큰 상자 안이면 같은 물체
 DUP_GATE_MM = 60.0           # 심하게 잘린 검출만 있는 무리 -> 이 거리 안 온전한 물체의 조각인지 검사 (중복 등록 정리)
+STRONG_MAX_CUT = 1           # 클래스 확정 근거로 인정하는 최대 잘림 단계 (0 온전 / 1 한 변 / 2 귀퉁이 · 심함). 모델별 설정 가능
 CLASS_CFG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "class_vote.json")
 
 
@@ -80,10 +81,28 @@ def load_class_cfg(path=CLASS_CFG):
     except (IOError, OSError, ValueError):
         return {}
     used = {}
+    model = _active_model()
+    merged = dict(cfg, **((cfg.get("by_model") or {}).get(model) or {}))      # 모델별 값이 공통 값보다 우선
     for k in ("CLASS_CONF", "LOW_CONF_W", "EDGE_MINOR_W", "EDGE_W", "AMBIG_RATIO", "DUP_LOOSE_IOU", "DUP_GATE_MM"):
-        if k in cfg:
-            globals()[k] = used[k] = float(cfg[k])
+        if k in merged:
+            globals()[k] = used[k] = float(merged[k])
+    for k in ("SCAN_ROUNDS", "STRONG_MAX_CUT"):
+        if k in merged:
+            globals()[k] = used[k] = int(merged[k])
+    used["model"] = model
     return used
+
+
+def _active_model():
+    """VLM 이 쓰는 YOLO 모델 이름 (vision.select_model 과 같은 순서: 환경 변수 VLM_MODEL > model_config.json active > v9)"""
+    name = os.environ.get("VLM_MODEL")
+    if name:
+        return name
+    try:
+        with io.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "model_config.json"), encoding="utf-8") as f:
+            return json.load(f).get("active") or "v9"
+    except (IOError, OSError, ValueError):
+        return "v9"
 
 
 load_class_cfg()
@@ -122,6 +141,41 @@ class ScanStop(Exception):
 
 class ScanAbort(Exception):
     pass
+
+
+class ScanBlocked(ScanAbort):
+    """알려진 물체가 회전 경로에 가까워 그 회전을 하지 않음 (모터 명령 없음). 전체 탐색은 그 시점만 건너뛴다"""
+
+
+ROT_H_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rot_homography.json")
+
+
+def _load_rot_h(path=ROT_H_FILE):
+    """회전 관측 시점 전용 호모그래피 (tools/rot_homography.py, H.npy 좌표계). {서보 1 각: (H 3x3, 실제 회전각)}.
+    없거나 VLM_ROT_H=0 이면 {} -> 기존 방식 (LOOK H + BASE_GAIN 회전)"""
+    if os.environ.get("VLM_ROT_H", "1") == "0":
+        return {}
+    try:
+        with io.open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return dict((float(k), (np.array(v["H"], float), float(v["angle_deg"]))) for k, v in (d.get("views") or {}).items())
+    except (IOError, OSError, ValueError, KeyError):
+        return {}
+
+
+ROT_H = _load_rot_h()
+
+
+def view_geom(c, s1):
+    """그 관측 자세에서 픽셀 -> 베이스 좌표에 쓸 (H, 렌즈 위치, 추가 회전각).
+    전용 H 가 있는 자세 (70 / 110, 0.5 도 안): (전용 H, 실제 회전각만큼 돌린 렌즈, 0) - 마커 교차 검증 평균 0.8~1.2 mm
+    그 밖: (LOOK H, LOOK 렌즈, BASE_GAIN 회전각) - 기존과 같음"""
+    for k, (H, ang) in ROT_H.items():
+        if abs(float(s1) - k) <= 0.5:
+            a = math.radians(ang)
+            cx, cy, cz = [float(v) for v in c["cam"]]
+            return H, (math.cos(a) * cx - math.sin(a) * cy, math.sin(a) * cx + math.cos(a) * cy, cz), 0.0
+    return c["H"], c["cam"], rot_of(s1)
 
 
 def rot_of(s1):
@@ -229,7 +283,9 @@ class Scanner(object):
     def family_ok(self, s):
         return s is not None and max(abs(a - b) for a, b in zip(s[1:5], self.LOOK[1:5])) <= POSE_TOL
 
-    def goto(self, s1, known, observed):
+    def goto(self, s1, known, observed, retrace=False):
+        """retrace=True: 이번 탐색에서 팔이 방금 실제로 지나온 구간으로 되돌아감 -> 물체 근접 검사 생략
+        (작업대 · 베이스 경로 검사와 사각지대 확인은 그대로)"""
         cur = self.current()
         if cur is None:                                       # Dry-run 에서 읽기 실패: 움직이지 않으므로 LOOK 으로 가정
             if abs(s1 - LOOK_S1) <= POSE_TOL:
@@ -244,9 +300,9 @@ class Scanner(object):
         if self.stop is not None and self.stop.is_set():
             raise ScanStop()
         target = [float(s1)] + self.LOOK[1:5]
-        ok, why, note = sweep_check(cur, target, known, observed)
+        ok, why, note = sweep_check(cur, target, [] if retrace else known, observed)
         if not ok:
-            raise ScanAbort(why)
+            raise (ScanBlocked if why.startswith(u"회전 경로가") else ScanAbort)(why)
         if note and not self.sweep_ok:
             raise ScanAbort(note + u" -> 웹에서 '회전 경로 확인' 을 체크해야 회전합니다")
         self.report(u"회전 %s (서보 1: %.0f -> %.0f)" % (view_name(s1), cur[0], s1), angle=s1)
@@ -268,12 +324,13 @@ class Scanner(object):
             img = Vi.fresh_frame(c["cap"], 5)
             if img is None:
                 raise ScanAbort(u"카메라 프레임 없음 (%s)" % view_name(s1))
-            rows, out = HM.detect_view(img, c["det"], c["classes"], c["H"], c["cam"], c["a"], rot_of(s1),
+            Hv, camv, rotv = view_geom(c, s1)              # 회전 시점은 전용 호모그래피 (있으면)
+            rows, out = HM.detect_view(img, c["det"], c["classes"], Hv, camv, c["a"], rotv,
                                        "[%s %d/%d] " % (view_name(s1), k + 1, n_shots))
             dets = []
             for i, (d, label, p, x, y, info) in enumerate(rows):
                 u, v = d.center
-                sides, est, severe = edge_info(d.box, c["H"], c["cam"], label, float(p["h"]))
+                sides, est, severe = edge_info(d.box, Hv, camv, label, float(p["h"]))
                 dets.append(dict(view=float(s1), vname=view_name(s1), idx=i, name=label, label=label,
                                  base=RC.base_name(label), conf=round(float(d.conf), 3), x=float(x), y=float(y),
                                  h=float(p["h"]), edge=int(info.get("edge", 0)), edge_sides=sides, edge_err=est,
@@ -298,17 +355,30 @@ class Scanner(object):
     def scan(self, seq, known=(), rounds=1):
         """seq (예: 90 -> 110 -> 70 -> 90) 를 rounds 회 반복. 회차마다 각 각도에서 한 번 촬영 (같은 회차 안의 두 번째 90 은 복귀만).
         모든 회차의 촬영을 누적해 돌려준다 (각 촬영에 round 표시). 정지 · 중단은 예외 (부분 결과는 self.partial)"""
-        self.partial = []
+        self.partial, self.skipped = [], []
         observed = []
         known = list(known)
+        swept = None                                          # 이번 탐색에서 팔이 실제로 지나간 서보 1 범위 (lo, hi)
         for r in range(1, int(rounds) + 1):
             done = set()
             for s1 in seq:
                 if self.stop is not None and self.stop.is_set():
                     raise ScanStop()
                 t0 = time.time()
-                self.goto(s1, known + [dict(x=d["x"], y=d["y"], h=d["h"], name=d["name"]) for v in self.partial
-                                       for d in v["dets"]], observed)
+                objs = known + [dict(x=d["x"], y=d["y"], h=d["h"], name=d["name"]) for v in self.partial for d in v["dets"]]
+                cur = self.current()
+                c0 = cur[0] if cur else LOOK_S1
+                back = (swept is not None and swept[0] - POSE_TOL <= min(c0, s1) and max(c0, s1) <= swept[1] + POSE_TOL)
+                try:
+                    self.goto(s1, objs, observed, retrace=back)
+                except ScanBlocked as e:                      # 물체 근접: 이 시점만 건너뜀 (모터 명령 없음), 탐색은 계속
+                    self.skipped.append(dict(round=r, s1=float(s1), view=view_name(s1), why=str(e)))
+                    self.report(u"%s 회전 건너뜀 (모터 명령 없음): %s" % (view_name(s1), e))
+                    continue
+                s_now = self.current()
+                a_now = s_now[0] if s_now else s1
+                lo, hi = min(c0, a_now), max(c0, a_now)
+                swept = (lo, hi) if swept is None else (min(swept[0], lo), max(swept[1], hi))
                 t_move = time.time() - t0
                 if s1 in done:
                     continue
@@ -357,7 +427,7 @@ def class_decide(evidence):
     ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
     final, s1 = ranked[0]
     s2 = ranked[1][1] if len(ranked) > 1 else 0.0
-    strong = [e for e in evidence if e["cls"] == final and e["cut"] <= 1 and float(e["conf"]) >= CLASS_CONF]
+    strong = [e for e in evidence if e["cls"] == final and e["cut"] <= STRONG_MAX_CUT and float(e["conf"]) >= CLASS_CONF]
     run = ranked[1][0] if len(ranked) > 1 else None
     intact_win = any(e["cls"] == final and e["cut"] == 0 and float(e["conf"]) >= CLASS_CONF for e in evidence)
     intact_run = any(e["cls"] == run and e["cut"] == 0 and float(e["conf"]) >= CLASS_CONF for e in evidence)
@@ -492,6 +562,21 @@ def _det_evidence(d):
     return [dict(cls=d["base"], conf=float(d["conf"]), cut=cut_level(d), view=float(d["view"]), shot="%s-0" % rnd)]
 
 
+def _subtype_vote(dets, best):
+    """불량품 하위 종류 (defective item:ball 등) 를 여러 시점 · 회차 검출의 신뢰도 합으로 정한다 (unknown 은 표 없음).
+    반환 (이름, {종류: 점수}). 불량품이 아니거나 표가 없으면 best 이름 그대로"""
+    if not HM.is_defect(best["name"]):
+        return best["name"], {}
+    sc = {}
+    for d in dets:
+        n = d.get("name") or ""
+        if HM.is_defect(n) and ":" in n and not n.endswith(":unknown"):
+            sc[n] = sc.get(n, 0.0) + float(d.get("conf") or 0.5)
+    if not sc:
+        return best["name"], {}
+    return max(sorted(sc), key=lambda k: sc[k]), dict((k, round(v, 2)) for k, v in sc.items())
+
+
 def fuse(views, H, cam, a):
     """views: Scanner.scan 결과 (자세마다 이미 3 장 투표). 자세끼리 같은 물체를 합치고 득표를 더한다. 반환 dict(objects, coverage)"""
     for v in views:
@@ -620,6 +705,9 @@ def fuse(views, H, cam, a):
         used = good or fo                                 # 좌표: 온전 > 가벼운 잘림 (심한 잘림만 있으면 아래에서 파지 보류)
         mx, my = _median([d["x"] for d in used]), _median([d["y"] for d in used])
         best = sorted(used, key=lambda d: (not d["stable"], abs(d["view"] - LOOK_S1) > 0.5, -d["conf"]))[0]
+        sub_name, sub_votes = _subtype_vote(fo, best)              # 불량 세부 종류: 모든 시점 투표 (잘린 한 장이 뒤집지 못함)
+        if sub_name != best["name"]:
+            best = dict(best, name=sub_name, h=float(HM.params_for(sub_name, a)["h"]))     # 종류가 바뀌면 높이 · 파라미터도 그 종류로
         seen = sorted(set(r["view"] for r in rs), reverse=True)
         expected = [s for s, p in polys.items() if in_poly(p, mx, my, OBJ_R)]
         missed = sorted(set(expected) - set(seen), reverse=True)
@@ -639,8 +727,8 @@ def fuse(views, H, cam, a):
             hold.append(u"클래스 충돌: " + cd["reason"])
         elif cd["status"] == "weak":
             hold.append(u"클래스 근거 부족: " + cd["reason"])
-        if not good:
-            hold.append(u"심하게 잘린 좌표만 있음 (귀퉁이 · 추정 오차 큼)")
+        if not good:                                      # 잘림은 보류 사유가 아님 (경고는 위 warn 에 이미 기록)
+            warn.append(u"심하게 잘린 좌표만 있음 (귀퉁이) - 파지 직전 재검출 좌표 사용")
         unc = uncertain.get(root_of[id(rs[0])])
         if unc:                                           # 불확실 중복: 수량 · 파지 제외, 장애물로는 유지 (실행기는 LOOK 관측으로 장애물 지도)
             block.append(u"불확실 중복 " + unc)

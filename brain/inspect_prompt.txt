@@ -22,6 +22,9 @@ Rules:
 - quality "normal" -> defect_kind "none". quality "defective" -> one of the defect kinds that matches physical_class. quality "unknown" -> defect_kind "unknown".
 - Never invent a defect you cannot see. If the bottle top is hidden or cut off, do NOT say the cap is missing: use "unknown".
 - If you cannot distinguish a shadow or reflection from a stain or dent, use "unknown".
-- If the object is blurry, cut off or too small to judge, set judgeable false and use "unknown".
+- Judge ONLY the object in the CENTER of the image. Other objects partly visible at the image edges are neighbours: ignore them (do not refuse because several objects are visible).
+- The wrist camera often sees only PART of the object (cut off at the image edge, especially tall objects). Judge from the visible part. Use "unknown" only if the visible part gives no evidence, not merely because the object is cut off.
+- Visual cues from this camera: paper cup = white body with green and white stripes (often only a curved wall or rim is visible); table tennis ball = smooth white curved surface, no straight edges; cube = straight edges and flat faces, stains such as green paint or white correction tape.
+- If the object is blurry or too small to judge, set judgeable false and use "unknown".
 - Do not output coordinates, angles or grasp settings.
 - reason: one short sentence describing the visible evidence (max 160 characters).
